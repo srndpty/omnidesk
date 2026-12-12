@@ -6,9 +6,10 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import cast
 
+import pytest
 from PyQt6 import sip
 from PyQt6.QtCore import QProcess
-from PyQt6.QtGui import QImage
+from PyQt6.QtGui import QImage, QImageReader
 
 from omnidesk.ui import media_icon_provider
 from omnidesk.ui.media_icon_provider import (
@@ -433,11 +434,44 @@ def test_image_job_load_image_success_and_failure(tmp_path: Path) -> None:
     _save_image(image_path, size=24)
     bad_path.write_text("not an image", encoding="utf-8")
 
-    loaded = _ImageJob._load_image(image_path)
+    loaded = _ImageJob._load_image(image_path, 100)
 
     assert loaded is not None
     assert not loaded.isNull()
-    assert _ImageJob._load_image(bad_path) is None
+    assert _ImageJob._load_image(bad_path, 100) is None
+
+
+@pytest.mark.parametrize("suffix", [".jpg", ".png"])
+def test_image_job_loads_image_exceeding_allocation_limit(tmp_path: Path, suffix: str) -> None:
+    """原寸展開がQtの割り当て上限を超える画像でも、縮小デコードで読み込める。"""
+    image_path = tmp_path / f"large{suffix}"
+    image = QImage(400, 800, QImage.Format.Format_RGB32)
+    image.fill(0xFF336699)
+    assert image.save(str(image_path))
+
+    original_limit = QImageReader.allocationLimit()
+    QImageReader.setAllocationLimit(1)
+    try:
+        # 前提確認: 原寸では上限に掛かって読み込めない。
+        assert QImageReader(str(image_path)).read().isNull()
+        loaded = _ImageJob._load_image(image_path, 100)
+    finally:
+        QImageReader.setAllocationLimit(original_limit)
+
+    assert loaded is not None
+    assert (loaded.width(), loaded.height()) == (100, 200)
+
+
+def test_image_job_keeps_short_side_of_extremely_thin_image(tmp_path: Path) -> None:
+    image_path = tmp_path / "thin.png"
+    image = QImage(4000, 1, QImage.Format.Format_RGB32)
+    image.fill(0xFF336699)
+    assert image.save(str(image_path))
+
+    loaded = _ImageJob._load_image(image_path, 100)
+
+    assert loaded is not None
+    assert (loaded.width(), loaded.height()) == (200, 1)
 
 
 def test_image_job_run_emits_scaled_image(qtbot, tmp_path: Path) -> None:
