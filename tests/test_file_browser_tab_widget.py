@@ -3229,6 +3229,41 @@ def test_explicit_scroll_wins_over_remembered_position(qtbot, tmp_path: Path) ->
     _quiesce(qtbot, tab)
 
 
+def test_width_change_keeps_visible_item_position(qtbot, tmp_path: Path) -> None:
+    """画面の回転などで幅が変わっても、見えていた項目が同じ位置に表示されること。"""
+    for number in range(300):
+        (tmp_path / f"f{number:03d}.txt").write_text("x", encoding="utf-8")
+    tab = FileBrowserTab()
+    qtbot.addWidget(tab)
+    tab.resize(1000, 600)
+    tab.show()
+    qtbot.waitExposed(tab)
+    tab.navigate_to(tmp_path)
+    _wait_for_directory_load(qtbot, tab, tmp_path)
+    qtbot.wait(100)
+
+    view = tab._tile_view
+    scroll_bar = view.verticalScrollBar()
+    assert scroll_bar is not None
+    scroll_bar.setValue(scroll_bar.maximum() // 2)
+    qtbot.wait(50)
+    current = view.indexAt(QPoint(view.viewport().width() // 2, view.viewport().height() // 2))
+    assert current.isValid()
+    view.setCurrentIndex(current)
+    name = current.data()
+    anchor_y = view.visualRect(current).top()
+
+    tab.resize(600, 1000)  # 縦向きへの回転に相当
+
+    def anchored() -> None:
+        index = view.currentIndex()
+        assert index.data() == name
+        assert view.visualRect(index).top() == anchor_y
+
+    qtbot.waitUntil(anchored, timeout=3000)
+    _quiesce(qtbot, tab)
+
+
 def test_folder_deletion_only_paints_the_settled_center_position(qtbot, tmp_path: Path) -> None:
     """削除後の途中のスクロール位置を描画せず、隣のフォルダを中央に戻す。"""
     for number in range(400):

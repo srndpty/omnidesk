@@ -19,7 +19,7 @@ from PyQt6.QtCore import (
     Qt,
     QUrl,
 )
-from PyQt6.QtGui import QDrag, QKeyEvent
+from PyQt6.QtGui import QDrag, QKeyEvent, QResizeEvent
 from PyQt6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -39,7 +39,7 @@ from ..file_browser_selection import rubber_band_intersecting_rows, rubber_band_
 from ..file_browser_visible import visible_row_range
 from .delegates import _DropTargetItemDelegate, _TwoLineTileNameDelegate
 from .layout_update_guard import LayoutUpdateGuard
-from .scroll_keeper import BatchedLayoutScrollKeeper
+from .scroll_keeper import BatchedLayoutScrollKeeper, ResizeScrollAnchor
 from .sort_model import SortedFileSystemModel
 
 logger = logging.getLogger(__name__)
@@ -594,6 +594,8 @@ class _FileTileView(_BaseFileViewMixin, QListView):
         assert scroll_bar is not None
         # Batched レイアウトのやり直しでスクロール位置が飛ぶのを防ぐ。
         self._scroll_keeper = BatchedLayoutScrollKeeper(scroll_bar, self)
+        # 画面の回転などで幅が変わったときに、見えていた項目の位置を保つ。
+        self._resize_scroll_anchor = ResizeScrollAnchor(self, self)
         self._layout_update_guard = LayoutUpdateGuard(
             self, self.scrollTo, drop_refused=self._reset_drag_state
         )
@@ -630,10 +632,25 @@ class _FileTileView(_BaseFileViewMixin, QListView):
 
     def _remember_scroll_position(self, parent: QModelIndex, first: int, last: int) -> None:
         _ = parent, first, last
-        self._scroll_keeper.remember()
+        self._remember_scroll_value()
 
     def _remember_scroll_position_after_layout(self, *_args: object) -> None:
+        self._remember_scroll_value()
+
+    def _remember_scroll_value(self) -> None:
+        # 幅の変化を追っている間は、丸め途中のスクロール値を覚えても意味がない
+        # （列数が変わるので同じ値でも別の場所になる）。項目基準の書き戻しに任せる。
+        if self._resize_scroll_anchor.pending:
+            return
         self._scroll_keeper.remember()
+
+    def resizeEvent(self, e: QResizeEvent) -> None:  # noqa: N802
+        # 幅が変わると列数が変わり、Batched レイアウトが最初からやり直される。
+        # やり直しが始まる前（ここ）で、見えている項目を覚えておく。
+        if e.oldSize().isValid() and e.size().width() != e.oldSize().width():
+            self._scroll_keeper.cancel()
+            self._resize_scroll_anchor.remember()
+        super().resizeEvent(e)
 
     def scrollContentsBy(self, dx: int, dy: int) -> None:  # noqa: N802
         """保留中の画像で描いている間は、ビューポートの中身を動かさない。
@@ -652,6 +669,7 @@ class _FileTileView(_BaseFileViewMixin, QListView):
         # 別のディレクトリを表示するときは、前の位置を持ち越さない。
         self._layout_update_guard.finish(apply_scroll=False)
         self._scroll_keeper.cancel()
+        self._resize_scroll_anchor.cancel()
         super().setRootIndex(index)
 
     def scrollTo(  # noqa: N802
@@ -661,6 +679,7 @@ class _FileTileView(_BaseFileViewMixin, QListView):
     ) -> None:
         # 明示的なスクロール（選択の復元など）が入ったら、そちらを優先する。
         self._scroll_keeper.cancel()
+        self._resize_scroll_anchor.cancel()
         if self._layout_update_guard.defer_scroll(index, hint):
             return
         super().scrollTo(index, hint)

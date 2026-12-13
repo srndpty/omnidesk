@@ -4,6 +4,7 @@ from PyQt6.QtWidgets import QScrollBar
 
 from omnidesk.ui.file_browser.scroll_keeper import (
     BatchedLayoutScrollKeeper,
+    anchored_scroll_value,
     restored_scroll_value,
 )
 
@@ -57,3 +58,31 @@ def test_keeper_ignores_top_position_and_explicit_cancel(qtbot) -> None:
     bar.setRange(0, 1000)
 
     assert bar.value() == 300
+
+
+def _anchored(**overrides: int) -> int:
+    values = {
+        "item_top": 500,
+        "item_height": 100,
+        "anchor_y": 200,
+        "current": 1000,
+        "viewport_height": 600,
+        "maximum": 5000,
+    }
+    values.update(overrides)
+    return anchored_scroll_value(**values)
+
+
+def test_anchored_scroll_value_puts_item_at_anchor_y() -> None:
+    # 項目の上端（内容座標 1500）がビューポートの y=200 に来る値。
+    assert _anchored() == 1300
+
+
+def test_anchored_scroll_value_keeps_item_inside_shorter_viewport() -> None:
+    """ビューポートが低くなったら、項目全体が見える位置まで上げる。"""
+    assert _anchored(anchor_y=550, viewport_height=400) == 1500 - 300
+
+
+def test_anchored_scroll_value_clamps_to_range() -> None:
+    assert _anchored(maximum=1000) == 1000
+    assert _anchored(item_top=-900) == 0
