@@ -231,7 +231,8 @@ def test_inference_version_tracks_code_and_categories_only(sources, mocker):
 
 
 @pytest.mark.parametrize(
-    "change", ["replace", "remove", "priority", "cancel", "error", "same", "crash"]
+    "change",
+    ["replace", "replace_cancel", "remove", "priority", "cancel", "error", "same", "crash"],
 )
 def test_verify_cover_before_saving(tmp_path, mocker, change):
     folder = tmp_path / "a"
@@ -252,12 +253,14 @@ def test_verify_cover_before_saving(tmp_path, mocker, change):
             if change == "crash":
                 image.write_bytes(b"changed")
                 raise BrokenPipeError
-            if change == "replace":
+            if change in {"replace", "replace_cancel"}:
                 info = image.stat()
                 other = folder / "replacement"
                 other.write_bytes(b"def")
                 os.utime(other, ns=(info.st_atime_ns, info.st_mtime_ns))
                 other.replace(image)
+                if change == "replace_cancel":
+                    cancel.set()
             elif change == "remove":
                 image.unlink()
             elif change == "priority":
@@ -281,6 +284,13 @@ def test_verify_cover_before_saving(tmp_path, mocker, change):
         assert "成功 0" in result
         index = tag_store.read_index(db, tmp_path, {"a"})
         assert ("general", "solo") not in index.tags
+        if change == "replace_cancel":
+            assert "中断" in result
+            assert not index.folders and not index.tags
+            assert "旧結果" in tag_store.details(db, folder)
+            cancel.clear()
+            assert "成功 1" in run(lambda _: {"model": "m", "tags": tags("solo")}, force=False)
+            assert "旧結果" not in tag_store.details(db, folder)
         if change in {"replace", "remove", "priority"}:
             assert not index.folders
         if change in {"same", "cancel"}:

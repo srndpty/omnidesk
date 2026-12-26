@@ -131,11 +131,12 @@ def _same_cover(saved: str, cover: str) -> bool:
     return saved.endswith(cover.rsplit(":", 1)[-1])
 
 
-def _cover_changed(image: Path, cover: str, media_extensions: set[str], cancel: Event) -> bool:
+def _cover_changed(image: Path, cover: str, media_extensions: set[str]) -> bool:
     """再列挙で表紙の優先順位も確認し、確認不能な場合は保存を見送る。"""
     try:
-        latest = first_media(image.parent, media_extensions, cancel.is_set)
-        return not cancel.is_set() and (latest != image or cover_signature(image) != cover)
+        # 中断時も処理中の1フォルダだけは最後まで照合し、旧タグの有効性を判定する。
+        latest = first_media(image.parent, media_extensions, lambda: False)
+        return latest != image or cover_signature(image) != cover
     except OSError:
         logger.exception("推論後の表紙を確認できません: %s", image.parent)
         return True
@@ -178,7 +179,7 @@ def scan(
             response = predict(image)
         finally:
             # 推論プロセス自体が異常終了した場合も、旧表紙だけは無効にする。
-            changed = not cancel.is_set() and _cover_changed(image, cover, media_extensions, cancel)
+            changed = _cover_changed(image, cover, media_extensions)
             if changed:
                 tag_store.mark_stale(db, folder)
         if cancel.is_set():
