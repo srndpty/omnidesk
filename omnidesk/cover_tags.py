@@ -16,6 +16,7 @@ from .utils.resources import resource_path
 
 GENERAL = 0.25
 CHARACTER = 0.5
+INFERENCE_PIPELINE_VERSION = 2
 
 
 def first_media(
@@ -67,25 +68,38 @@ class Sources:
 
     def inference_version(self) -> str:
         haruka, pixai = self.labels
-        return (
-            signature(
-                [
-                    haruka,
-                    pixai,
-                    haruka.with_name("haruka-tagger.onnx"),
-                    pixai.with_name("model.onnx"),
-                    *sorted((self.root / "app").glob("*.py")),
-                ]
-            )
-            + f"/{GENERAL}/{CHARACTER}"
+        # 接続設定と作品辞書は推論に使わない。配布時の展開日時で全件再解析
+        # しないよう、小さなコードとカテゴリ定義は内容で識別する。
+        digest = hashlib.sha256()
+        digest.update(hashlib.sha256(resource_path("cover_worker.py").read_bytes()).digest())
+        categories = self.root.parent / "shared/danbooru-categories.json"
+        digest.update(hashlib.sha256(categories.read_bytes()).digest())
+        for path in sorted((self.root / "app").rglob("*.py")):
+            digest.update(path.relative_to(self.root).as_posix().encode())
+            digest.update(hashlib.sha256(path.read_bytes()).digest())
+        models = signature(
+            [haruka, pixai, haruka.with_name("haruka-tagger.onnx"), pixai.with_name("model.onnx")]
         )
+        return f"{INFERENCE_PIPELINE_VERSION}/{GENERAL}/{CHARACTER}/{models}/{digest.hexdigest()}"
+
+
+def cover_signature(path: Path) -> str:
+    """同名・同サイズ・同更新日時の置換もファイル識別子で区別する。"""
+    info = path.stat()
+    legacy = hashlib.sha256(_file_metadata(path, info)).hexdigest()
+    return f"{info.st_dev}:{info.st_ino}:{info.st_ctime_ns}:{legacy}"
+
+
+def _file_metadata(path: Path, info: os.stat_result) -> bytes:
+    # 旧DBの fingerprint 末尾と照合できるよう、既存の表現を維持する。
+    return f"{path}:{info.st_size}:{info.st_mtime_ns}\n".encode()
 
 
 def signature(files: list[Path]) -> str:
     digest = hashlib.sha256()
     for path in files:
         info = path.stat()
-        digest.update(f"{path}:{info.st_size}:{info.st_mtime_ns}\n".encode())
+        digest.update(_file_metadata(path, info))
     return digest.hexdigest()
 
 

@@ -25,7 +25,9 @@ from PyQt6.QtWidgets import (
     QMenu,
     QPlainTextEdit,
     QPushButton,
+    QScrollArea,
     QSizePolicy,
+    QStyle,
     QToolButton,
     QVBoxLayout,
     QWidget,
@@ -172,6 +174,7 @@ class TagPanel(QWidget):
         self.timer.timeout.connect(self.receive)
         self.pending = 0
         self.generation = 0
+        self.detail_generation = 0
         self.cancel = Event()
         self.destroyed.connect(self.cancel.set)
         self.layout_box = QVBoxLayout(self)
@@ -229,8 +232,16 @@ class TagPanel(QWidget):
         clear = QPushButton("解除")
         clear.clicked.connect(self.clear)
         bar.addWidget(clear)
-        self.chips = QHBoxLayout()
-        self.layout_box.addLayout(self.chips)
+        self.chip_area = QScrollArea()
+        self.chip_area.setWidgetResizable(True)
+        self.chip_area.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.chip_area.setFrameShape(QScrollArea.Shape.NoFrame)
+        container = QWidget()
+        self.chips = QHBoxLayout(container)
+        self.chips.setContentsMargins(0, 0, 0, 0)
+        self.chip_area.setWidget(container)
+        self.chip_area.hide()
+        self.layout_box.addWidget(self.chip_area)
         self.summary = QLabel()
         self.message = QLabel()
         for label in [self.summary, self.message]:
@@ -261,6 +272,7 @@ class TagPanel(QWidget):
         if self.root != self.tab.current_path():
             self.root = self.tab.current_path()
             self.generation += 1
+            self.detail_generation += 1
             self.cancel.set()
             self.index = tag_store.Index()
             self.clear()
@@ -271,7 +283,8 @@ class TagPanel(QWidget):
     def submit(self, kind, operation):
         self.pending += 1
         self.timer.start(60)
-        QThreadPool.globalInstance().start(Task(self.queue, kind, self.generation, operation))
+        generation = self.detail_generation if kind == "details" else self.generation
+        QThreadPool.globalInstance().start(Task(self.queue, kind, generation, operation))
 
     def folders(self):
         return [e for e in self.tab._source_model.entries() if e.is_dir]
@@ -308,7 +321,7 @@ class TagPanel(QWidget):
                 for panel in list(self._panels):
                     if not sip.isdeleted(panel) and panel.path == self.path:
                         panel.reload()
-            elif generation == self.generation:
+            elif generation == (self.detail_generation if kind == "details" else self.generation):
                 if error:
                     if kind == "details":
                         show_text(self, "表紙のタグ", error)
@@ -361,6 +374,7 @@ class TagPanel(QWidget):
         )
 
     def details(self, path):
+        self.detail_generation += 1
         self.submit("details", partial(query, self.path, lambda db: tag_store.details(db, path)))
 
     def show_missing(self):
@@ -425,6 +439,12 @@ class TagPanel(QWidget):
             chip.clicked.connect(partial(self.remove, term))
             self.chips.addWidget(chip)
         self.chips.addStretch()
+        self.chip_area.setVisible(bool(self.terms))
+        if self.terms:
+            self.chip_area.setFixedHeight(
+                self.chips.sizeHint().height()
+                + self.style().pixelMetric(QStyle.PixelMetric.PM_ScrollBarExtent)
+            )
         names = self.index.match(self.terms, self.unmapped.isChecked())
         self.tab._model.set_tag_names(names)
         count = f"{len(names)} / {self.total}件　" if names is not None else ""

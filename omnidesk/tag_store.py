@@ -16,6 +16,9 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS folders(
  parent TEXT, name TEXT, fingerprint TEXT, model TEXT,
  PRIMARY KEY(parent,name));
+CREATE TABLE IF NOT EXISTS stale_covers(
+ parent TEXT, name TEXT, PRIMARY KEY(parent,name),
+ FOREIGN KEY(parent,name) REFERENCES folders(parent,name) ON DELETE CASCADE);
 CREATE TABLE IF NOT EXISTS predictions(
  parent TEXT, name TEXT, tag TEXT, category TEXT, score REAL,
  PRIMARY KEY(parent,name,category,tag),
@@ -64,10 +67,27 @@ def key(folder: Path) -> tuple[str, str]:
     return os.path.normcase(str(folder.parent)), os.path.normcase(folder.name)
 
 
+def valid_fingerprint(db: sqlite3.Connection, folder: Path) -> str | None:
+    row = db.execute(
+        """SELECT fingerprint FROM folders LEFT JOIN stale_covers s USING(parent,name)
+           WHERE parent=? AND name=? AND s.name IS NULL""",
+        key(folder),
+    ).fetchone()
+    return row[0] if row else None
+
+
 def current(db: sqlite3.Connection, folder: Path, fingerprint: str) -> bool:
-    return db.execute(
-        "SELECT fingerprint FROM folders WHERE parent=? AND name=?", key(folder)
-    ).fetchone() == (fingerprint,)
+    return valid_fingerprint(db, folder) == fingerprint
+
+
+def mark_stale(db: sqlite3.Connection, folder: Path) -> None:
+    """旧結果を詳細用に残す。保存成功時は folders の置換で印も消える。"""
+    with db:
+        db.execute(
+            """INSERT OR IGNORE INTO stale_covers
+               SELECT parent,name FROM folders WHERE parent=? AND name=?""",
+            key(folder),
+        )
 
 
 def discard(db: sqlite3.Connection, folder: Path) -> None:
@@ -89,21 +109,29 @@ def save(
 
 
 def details(db: sqlite3.Connection, folder: Path) -> str:
+    # 再解析の完了と重なっても、タグと旧結果の印を同じ時点で読む。
     rows = db.execute(
-        """SELECT tag,category,score,title,source FROM predictions
+        """SELECT tag,category,score,title,source,s.name IS NOT NULL FROM folders
+        LEFT JOIN predictions USING(parent,name)
+        LEFT JOIN stale_covers s USING(parent,name)
         LEFT JOIN works ON category='character' AND character=tag
         WHERE parent=? AND name=? ORDER BY category,score DESC,tag,title""",
         key(folder),
     )
     lines = []
     seen = set()
-    for tag, category, score, title, source in rows:
+    stale = False
+    for tag, category, score, title, source, marked in rows:
+        stale = bool(marked)
+        if tag is None:
+            continue
         if (tag, category) not in seen:
             lines.append(f"{tag}  {score:.1%}  ({category})")
             seen.add((tag, category))
         if title:
             lines.append(f"    → {title}（{source}）")
-    return "\n".join(lines) or "保存されたタグがありません。"
+    text = "\n".join(lines) or "保存されたタグがありません。"
+    return "旧結果（現在の表紙を未確認・検索対象外）\n" + text if stale else text
 
 
 @dataclass
@@ -136,7 +164,8 @@ def read_index(db: sqlite3.Connection, parent: Path, existing: set[str]) -> Inde
         """SELECT f.name,p.category,p.tag,w.title FROM folders f
         LEFT JOIN predictions p USING(parent,name)
         LEFT JOIN works w ON p.category='character' AND w.character=p.tag
-        WHERE f.parent=?""",
+        LEFT JOIN stale_covers s ON s.parent=f.parent AND s.name=f.name
+        WHERE f.parent=? AND s.name IS NULL""",
         (os.path.normcase(str(parent)),),
     )
     for name, category, tag, title in rows:

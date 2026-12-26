@@ -13,7 +13,7 @@ from pathlib import Path
 from threading import Event, Lock
 
 from . import tag_store
-from .cover_tags import CHARACTER, GENERAL, Sources, first_media, signature
+from .cover_tags import CHARACTER, GENERAL, Sources, cover_signature, first_media
 from .utils.resources import resource_path
 
 logger = logging.getLogger(__name__)
@@ -124,6 +124,23 @@ def analyze(
         _gpu.release()
 
 
+def _same_cover(saved: str, cover: str) -> bool:
+    if "|" in saved:
+        return saved.split("|", 1)[1] == cover
+    # 旧形式は推論バージョンの直後に表紙のハッシュを連結していた。
+    return saved.endswith(cover.rsplit(":", 1)[-1])
+
+
+def _cover_changed(image: Path, cover: str, media_extensions: set[str], cancel: Event) -> bool:
+    """再列挙で表紙の優先順位も確認し、確認不能な場合は保存を見送る。"""
+    try:
+        latest = first_media(image.parent, media_extensions, cancel.is_set)
+        return not cancel.is_set() and (latest != image or cover_signature(image) != cover)
+    except OSError:
+        logger.exception("推論後の表紙を確認できません: %s", image.parent)
+        return True
+
+
 def scan(
     db, folders, version, image_extensions, media_extensions, force, cancel, progress, predict
 ) -> str:
@@ -143,17 +160,33 @@ def scan(
                 tag_store.discard(db, folder)
                 skipped += 1
                 continue
-            fingerprint = version + signature([image])
+            cover = cover_signature(image)
+            fingerprint = f"{version}|{cover}"
         except OSError:
             logger.exception("表紙を確認できません: %s", folder)
+            tag_store.mark_stale(db, folder)
             failed += 1
             continue
-        if not force and tag_store.current(db, folder, fingerprint):
+        saved = tag_store.valid_fingerprint(db, folder)
+        if not force and saved == fingerprint:
             skipped += 1
             continue
-        response = predict(image)
+        if saved and not _same_cover(saved, cover):
+            # プロセス起動失敗や中断でも変更前の結果を検索に戻さない。
+            tag_store.mark_stale(db, folder)
+        try:
+            response = predict(image)
+        finally:
+            # 推論プロセス自体が異常終了した場合も、旧表紙だけは無効にする。
+            changed = not cancel.is_set() and _cover_changed(image, cover, media_extensions, cancel)
+            if changed:
+                tag_store.mark_stale(db, folder)
         if cancel.is_set():
             break
+        if changed:
+            logger.warning("推論時の表紙と照合できないため保存を見送りました: %s", folder)
+            failed += 1
+            continue
         if response.get("error"):
             logger.warning("表紙を解析できません: %s", image)
             failed += 1

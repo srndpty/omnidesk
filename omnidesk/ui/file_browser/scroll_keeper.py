@@ -16,7 +16,7 @@
 
 from __future__ import annotations
 
-from PyQt6.QtCore import QModelIndex, QObject, QPersistentModelIndex, QPoint, QTimer
+from PyQt6.QtCore import QModelIndex, QObject, QPersistentModelIndex, QPoint, QSize, QTimer
 from PyQt6.QtWidgets import QListView, QScrollBar
 
 from ..file_browser_visible import tile_probe_step
@@ -133,7 +133,7 @@ class ResizeScrollAnchor(QObject):
     def pending(self) -> bool:
         return self._anchor is not None
 
-    def remember(self) -> None:
+    def remember(self, old_size: QSize | None = None) -> None:
         """いま見えている項目を、レイアウトのやり直しに備えて覚える。"""
         if self._anchor is not None:
             # リサイズが続けて届いた。丸められる前に覚えた基準を保ち、期限だけ延ばす。
@@ -141,7 +141,7 @@ class ResizeScrollAnchor(QObject):
             return
         if self._scroll_bar.value() <= 0:
             return
-        index = self._anchor_index()
+        index = self._anchor_index(old_size)
         if not index.isValid():
             return
         self._anchor = QPersistentModelIndex(index)
@@ -152,11 +152,14 @@ class ResizeScrollAnchor(QObject):
         self._anchor = None
         self._timer.stop()
 
-    def _anchor_index(self) -> QModelIndex:
+    def _anchor_index(self, old_size: QSize | None) -> QModelIndex:
         viewport = self._view.viewport()
         if viewport is None:
             return QModelIndex()
         area = viewport.rect()
+        # resizeEvent 時点で viewport は新しいサイズだが、項目は旧配置のまま。
+        if old_size is not None and old_size.isValid():
+            area.setSize(old_size)
         current = self._view.currentIndex()
         if current.isValid() and area.contains(self._view.visualRect(current).center()):
             return current

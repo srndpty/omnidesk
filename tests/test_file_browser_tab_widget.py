@@ -3229,7 +3229,8 @@ def test_explicit_scroll_wins_over_remembered_position(qtbot, tmp_path: Path) ->
     _quiesce(qtbot, tab)
 
 
-def test_width_change_keeps_visible_item_position(qtbot, tmp_path: Path) -> None:
+@pytest.mark.parametrize("scenario", ["center", "right", "repeat", "scroll", "delete"])
+def test_width_change_keeps_visible_item_position(qtbot, tmp_path: Path, scenario) -> None:
     """画面の回転などで幅が変わっても、見えていた項目が同じ位置に表示されること。"""
     for number in range(300):
         (tmp_path / f"f{number:03d}.txt").write_text("x", encoding="utf-8")
@@ -3249,19 +3250,42 @@ def test_width_change_keeps_visible_item_position(qtbot, tmp_path: Path) -> None
     qtbot.wait(50)
     current = view.indexAt(QPoint(view.viewport().width() // 2, view.viewport().height() // 2))
     assert current.isValid()
+    if scenario != "center":
+        y = view.visualRect(current).center().y()
+        current = next(
+            idx
+            for x in range(view.viewport().width() - 1, 0, -8)
+            if (idx := view.indexAt(QPoint(x, y))).isValid()
+        )
+        assert view.visualRect(current).center().x() > 600
     view.setCurrentIndex(current)
     name = current.data()
     anchor_y = view.visualRect(current).top()
 
     tab.resize(600, 1000)  # 縦向きへの回転に相当
+    if scenario == "repeat":
+        tab.resize(750, 800)
+        tab.resize(510, 850)
+    elif scenario == "scroll":
+        target = view.model().index(0, 0)
+        view.scrollTo(target, QAbstractItemView.ScrollHint.PositionAtTop)
+        assert not view._resize_scroll_anchor.pending
+    elif scenario == "delete":
+        (tmp_path / "f299.txt").unlink()
+        _wait_for_directory_load(qtbot, tab, tmp_path)
+        qtbot.waitUntil(lambda: not view._layout_update_guard.active)
 
     def anchored() -> None:
+        if scenario == "scroll":
+            assert scroll_bar.value() == 0
+            return
         index = view.currentIndex()
         assert index.data() == name
         assert view.visualRect(index).top() == anchor_y
 
     qtbot.waitUntil(anchored, timeout=3000)
     _quiesce(qtbot, tab)
+    anchored()
 
 
 def test_folder_deletion_only_paints_the_settled_center_position(qtbot, tmp_path: Path) -> None:

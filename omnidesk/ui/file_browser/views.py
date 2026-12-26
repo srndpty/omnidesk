@@ -649,7 +649,7 @@ class _FileTileView(_BaseFileViewMixin, QListView):
         # やり直しが始まる前（ここ）で、見えている項目を覚えておく。
         if e.oldSize().isValid() and e.size().width() != e.oldSize().width():
             self._scroll_keeper.cancel()
-            self._resize_scroll_anchor.remember()
+            self._resize_scroll_anchor.remember(e.oldSize())
         super().resizeEvent(e)
 
     def scrollContentsBy(self, dx: int, dy: int) -> None:  # noqa: N802

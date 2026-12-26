@@ -2,12 +2,14 @@
 
 import gzip
 import json
+import os
+import sqlite3
 from threading import Event
 
 import pytest
 
 from omnidesk import tag_store, tagging
-from omnidesk.cover_tags import Sources, build_dictionary
+from omnidesk.cover_tags import Sources, build_dictionary, signature
 from omnidesk.ui.file_browser_tab import FileBrowserTab
 
 
@@ -22,6 +24,8 @@ def sources(tmp_path):
     public = tmp_path / "public.gz"
     public.write_bytes(gzip.compress(b'{"hero":["series"]}'))
     data = Sources(path, csv, public)
+    (tmp_path / "shared").mkdir()
+    (tmp_path / "shared/danbooru-categories.json").write_text("{}")
     haruka, pixai = data.labels
     for label in data.labels:
         label.parent.mkdir(parents=True)
@@ -119,6 +123,12 @@ def test_cancel_resume_diff_and_failed_replacement(tmp_path, sources, mocker):
     assert "失敗 1" in run()
     with tag_store.connect(db_path) as db:
         assert "hero" in tag_store.details(db, folders[0])
+        assert "旧結果" in tag_store.details(db, folders[0])
+        index = tag_store.read_index(db, tmp_path, {"甲", "乙"})
+        assert index.folders == {"乙"}
+        assert not index.tags and not index.detected and not index.mapped
+    predict.return_value = {"model": "m", "tags": tags("solo")}
+    assert "成功 1" in run()
     (folders[0] / "表紙.png").unlink()
     run()
     with tag_store.connect(db_path) as db:
@@ -199,3 +209,168 @@ def test_bundled_public_dictionary(tmp_path):
         data = json.load(file)
     assert len(data) == 22017
     assert "touhou" in data["hakurei_reimu"]
+
+
+def test_inference_version_tracks_code_and_categories_only(sources, mocker):
+    worker = sources.root / "app/nested/worker.py"
+    worker.parent.mkdir(parents=True)
+    worker.write_text("v1")
+    script = sources.root / "worker.py"
+    script.write_text("v1")
+    mocker.patch("omnidesk.cover_tags.resource_path", return_value=script)
+    before = sources.inference_version()
+    sources.dictionary.write_bytes(b"changed")
+    sources.csv_path.write_text("new")
+    (sources.root.parent / "shared/local-api.json").write_text("{}")
+    assert sources.inference_version() == before
+    for path in (worker, script, sources.root.parent / "shared/danbooru-categories.json"):
+        path.write_text("changed")
+        after = sources.inference_version()
+        assert after != before
+        before = after
+
+
+@pytest.mark.parametrize(
+    "change", ["replace", "remove", "priority", "cancel", "error", "same", "crash"]
+)
+def test_verify_cover_before_saving(tmp_path, mocker, change):
+    folder = tmp_path / "a"
+    folder.mkdir()
+    cover = folder / "a.png"
+    cover.write_bytes(b"abc")
+    cancel = Event()
+    with tag_store.connect(tmp_path / "db") as db:
+
+        def run(predict, force=True):
+            return tagging.scan(
+                db, [folder], "v", {".png"}, {".png"}, force, cancel, lambda msg: None, predict
+            )
+
+        assert "成功 1" in run(lambda _: {"model": "m", "tags": tags("hero")})
+
+        def predict(image):
+            if change == "crash":
+                image.write_bytes(b"changed")
+                raise BrokenPipeError
+            if change == "replace":
+                info = image.stat()
+                other = folder / "replacement"
+                other.write_bytes(b"def")
+                os.utime(other, ns=(info.st_atime_ns, info.st_mtime_ns))
+                other.replace(image)
+            elif change == "remove":
+                image.unlink()
+            elif change == "priority":
+                other = folder / "0.png"
+                other.touch()
+                mocker.patch.object(tagging, "first_media", return_value=other)
+            elif change == "cancel":
+                cancel.set()
+            elif change == "error":
+                mocker.patch.object(tagging, "first_media", side_effect=OSError)
+            else:
+                return {"error": True}
+            return {"model": "m", "tags": tags("solo")}
+
+        if change == "crash":
+            with pytest.raises(BrokenPipeError):
+                run(predict)
+            assert not tag_store.read_index(db, tmp_path, {"a"}).folders
+            return
+        result = run(predict)
+        assert "成功 0" in result
+        index = tag_store.read_index(db, tmp_path, {"a"})
+        assert ("general", "solo") not in index.tags
+        if change in {"replace", "remove", "priority"}:
+            assert not index.folders
+        if change in {"same", "cancel"}:
+            assert index.detected == {"a"}
+            assert "旧結果" not in tag_store.details(db, folder)
+
+
+def test_details_survive_other_tab_refresh_but_not_navigation(qtbot, tmp_path, mocker):
+    first, second = FileBrowserTab(), FileBrowserTab()
+    for tab in (first, second):
+        qtbot.addWidget(tab)
+        tab._tag_panel.path = tmp_path / "db"
+    panel = first._tag_panel
+    panel.show()
+    jobs = []
+    mocker.patch(
+        "omnidesk.ui.file_browser.tag_panel.QThreadPool.globalInstance"
+    ).return_value.start.side_effect = jobs.append
+    show = mocker.patch("omnidesk.ui.file_browser.tag_panel.show_text")
+    panel.details(tmp_path)
+    other = second._tag_panel
+    other.run_root = other.root
+    other.pending = 1
+    other.queue.put(("run", 0, "完了", ""))
+    other.receive()
+    assert len(jobs) == 2
+    jobs[0].run()
+    panel.receive()
+    show.assert_called_once()
+    panel.details(tmp_path)
+    old = jobs[-1]
+    first.navigate_to(tmp_path)
+    old.run()
+    panel.receive()
+    show.assert_called_once()
+
+
+def test_many_tags_do_not_raise_minimum_width(qtbot):
+    tab = FileBrowserTab()
+    qtbot.addWidget(tab)
+    panel = tab._tag_panel
+    panel.show()
+    tab.show()
+    qtbot.waitExposed(tab)
+    before = tab.minimumSizeHint().width()
+    panel.terms = [("general", f"very_long_tag_name_{i}") for i in range(30)]
+    panel.apply()
+    qtbot.wait(50)
+    assert tab.minimumSizeHint().width() <= before + 20
+    assert panel.chip_area.horizontalScrollBar().maximum() > 0
+
+
+def test_existing_database_preserves_same_cover_and_retries_stale(tmp_path):
+    path = tmp_path / "legacy.db"
+    folder = tmp_path / "a"
+    folder.mkdir()
+    image = folder / "cover.png"
+    image.touch()
+    old = "old" + signature([image])
+    # 旧形式のテーブルと指紋をそのまま用意する。
+    db = sqlite3.connect(path)
+    with db:
+        db.execute(
+            "CREATE TABLE folders(parent TEXT,name TEXT,fingerprint TEXT,model TEXT,PRIMARY KEY(parent,name))"
+        )
+        db.execute("INSERT INTO folders VALUES(?,?,?,?)", (*tag_store.key(folder), old, "old"))
+    db.close()
+    with tag_store.connect(path) as db:
+        assert tag_store.current(db, folder, old)
+
+        def run(db, response):
+            return tagging.scan(
+                db,
+                [folder],
+                "new",
+                {".png"},
+                {".png"},
+                False,
+                Event(),
+                lambda _: None,
+                lambda _: response,
+            )
+
+        assert "失敗 1" in run(db, {"error": True})
+        assert tag_store.current(db, folder, old)
+        image.write_bytes(b"changed")
+        assert "失敗 1" in run(db, {"error": True})
+        assert not tag_store.current(db, folder, old)
+    with tag_store.connect(path) as db:
+        assert not tag_store.read_index(db, tmp_path, {"a"}).folders
+        assert "成功 1" in run(db, {"model": "m", "tags": tags("hero")})
+        assert tag_store.read_index(db, tmp_path, {"a"}).detected == {"a"}
+        assert "省略 1" in run(db, {"error": True})
