@@ -32,6 +32,9 @@ _ThumbnailMixinBase = QWidget if TYPE_CHECKING else object
 
 class FileBrowserThumbnailMixin(_ThumbnailMixinBase):
     if TYPE_CHECKING:
+        from .tag_panel import TagPanel
+
+        _tag_panel: TagPanel
         # FileBrowserTab本体や他Mixinが用意する属性/メソッドの型宣言。
         _current_path: Path
         _deferred_refresh_target: Path | None
@@ -97,6 +100,7 @@ class FileBrowserThumbnailMixin(_ThumbnailMixinBase):
         """Cancel all work owned by this tab during shutdown or disposal."""
         self.cancel_inactive_tab_work()
         self._model.shutdown_background_work()
+        self._tag_panel.cancel.set()
         self._shutdown_status_item_counts()
         self._selection_restore_controller.cancel()
         self._settled_scroll_controller.cancel()
