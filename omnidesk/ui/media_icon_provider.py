@@ -14,6 +14,7 @@ from PyQt6.QtCore import (
     QObject,
     QProcess,
     QRunnable,
+    QSize,
     Qt,
     QThreadPool,
     QTimer,
@@ -325,7 +326,7 @@ class _ImageJob(QRunnable):
     def run(self) -> None:  # noqa: D401 - QRunnable contract
         if self._token.cancelled:
             return
-        image = self._load_image(self._path)
+        image = self._load_image(self._path, self._edge)
 
         # Scale here in background thread
         if image is not None and not image.isNull() and not self._token.cancelled:
@@ -344,10 +345,27 @@ class _ImageJob(QRunnable):
                 self._token.generation,
             )
 
-    @staticmethod
-    def _load_image(path: Path) -> QImage | None:
+    # 最終サイズより少し大きくデコードし、仕上げの縮小を SmoothTransformation に任せる倍率。
+    DECODE_OVERSAMPLE = 2
+
+    @classmethod
+    def _load_image(cls, path: Path, edge: int) -> QImage | None:
+        """画像をサムネイル用に縮小デコードする。
+
+        原寸で展開すると、約3,300万画素を超える画像が ``QImageReader`` の
+        メモリ割り当て上限（既定128MB）で拒否される。上限を緩めると並列ジョブの
+        メモリ消費が膨らむため、デコード時点で縮小して必要量を抑える。
+        """
         reader = QImageReader(str(path))
         reader.setAutoTransform(True)
+        source_size = reader.size()
+        decode_edge = edge * cls.DECODE_OVERSAMPLE
+        if source_size.isValid() and max(source_size.width(), source_size.height()) > decode_edge:
+            scaled_size = source_size.scaled(
+                decode_edge, decode_edge, Qt.AspectRatioMode.KeepAspectRatio
+            )
+            # 極端に細長い画像で短辺が0に丸められるのを防ぐ。
+            reader.setScaledSize(scaled_size.expandedTo(QSize(1, 1)))
         image = reader.read()
         if image.isNull():
             return None

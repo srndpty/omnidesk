@@ -11,6 +11,8 @@ from pathlib import Path
 from PyQt6.QtCore import QObject, QRunnable, Qt, pyqtSignal
 from PyQt6.QtGui import QImage
 
+from ..cover_tags import first_media
+
 logger = logging.getLogger(__name__)
 
 
@@ -68,14 +70,9 @@ class FolderScanJob(QRunnable):
     def run(self) -> None:  # noqa: D401 - QRunnable contract
         image_path: Path | None = None
         try:
-            for scanned, entry in enumerate(self._path.iterdir(), start=1):
-                if self._token.cancelled:
-                    return
-                if entry.is_file() and entry.suffix.lower() in self._extensions:
-                    image_path = entry
-                    break
-                if scanned >= self._scan_limit:
-                    break
+            image_path = first_media(
+                self._path, self._extensions, lambda: self._token.cancelled, self._scan_limit
+            )
         except OSError:
             logger.exception("Failed to scan folder for thumbnail: %s", self._path)
             image_path = None

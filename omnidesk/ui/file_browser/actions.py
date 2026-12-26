@@ -17,6 +17,11 @@ _ActionsMixinBase = QWidget if TYPE_CHECKING else object
 
 class FileBrowserActionsMixin(_ActionsMixinBase):
     if TYPE_CHECKING:
+        from .sort_model import SortedFileSystemModel
+        from .tag_panel import TagPanel
+
+        _model: SortedFileSystemModel
+        _tag_panel: TagPanel
         # FileBrowserTab本体や他Mixinが用意する属性/メソッドの型宣言。
         _back_button: QToolButton
         _clipboard: _ClipboardPayload | None
@@ -191,6 +196,9 @@ class FileBrowserActionsMixin(_ActionsMixinBase):
         menu.addAction(self._new_folder_action)
         menu.addSeparator()
         menu.addMenu(self.build_sort_menu(menu))
+        if index.isValid() and self._model.isDir(index):
+            folder = Path(self._model.filePath(index))
+            menu.addAction("表紙のタグを表示…", lambda: self._tag_panel.details(folder))
         viewport = view.viewport()
         assert viewport is not None
         menu.exec(viewport.mapToGlobal(point))

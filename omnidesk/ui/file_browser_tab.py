@@ -28,6 +28,7 @@ from .file_browser.settled_scroll_controller import SettledScrollController
 from .file_browser.sort_model import SortedFileSystemModel
 from .file_browser.sort_refresh_controller import SortRefreshController
 from .file_browser.status_controller import BrowserStatusController, FileBrowserStatusMixin
+from .file_browser.tag_panel import TagPanel
 from .file_browser.thumbnail_controller import FileBrowserThumbnailMixin
 from .file_browser.toolbar import _configure_arrow_button
 from .file_browser.view_mode_controller import ViewModeController
@@ -293,6 +294,12 @@ class FileBrowserTab(
         path_bar_layout.addWidget(self._forward_button)
         path_bar_layout.addWidget(self._up_button)
         path_bar_layout.addWidget(self._path_edit, stretch=1)
+        self._tag_panel = TagPanel(self)
+        self._tag_button = QToolButton(self)
+        self._tag_button.setText("タグ")
+        self._tag_button.setCheckable(True)
+        self._tag_button.toggled.connect(self._tag_panel.toggle)
+        path_bar_layout.addWidget(self._tag_button)
         path_bar_layout.addWidget(self._toggle_view_button)
         path_bar_layout.addWidget(self._refresh_button)
 
@@ -302,6 +309,7 @@ class FileBrowserTab(
         root_layout.setContentsMargins(8, 8, 0, 8)
         root_layout.setSpacing(6)
         root_layout.addLayout(path_bar_layout)
+        root_layout.addWidget(self._tag_panel)
         root_layout.addWidget(self._view_stack, stretch=1)
 
         self._is_scrolling_for_thumbnails = False

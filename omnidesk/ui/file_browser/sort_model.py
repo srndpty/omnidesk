@@ -68,6 +68,7 @@ class SortedFileSystemModel(QSortFilterProxyModel):
         self._hidden_keys: set[str] = set()
         # 全行のパス正規化を避けるための、名前だけの事前フィルタ。
         self._hidden_names: set[str] = set()
+        self._tag_names: set[str] | None = None
         # 伏せた行がいつまでも決着しない場合に、再走査を促すためのタイマー。
         # ここで直接戻すことはしない（下記 _request_hidden_row_reconciliation 参照）。
         self._hidden_reconcile_timer = QTimer(self)
@@ -172,15 +173,21 @@ class SortedFileSystemModel(QSortFilterProxyModel):
         if not remaining:
             self._hidden_reconcile_timer.stop()
 
+    def set_tag_names(self, names: set[str] | None) -> None:
+        """検索対象を直下のフォルダ名で指定する。空集合は該当なし。"""
+        if names != self._tag_names:
+            self._tag_names = names
+            self.invalidateFilter()
+
     def filterAcceptsRow(self, source_row: int, source_parent: QModelIndex) -> bool:  # noqa: N802
-        """伏せる対象の行だけ落とす。それ以外は素通しする。
+        """タグ条件に合うフォルダを残し、削除直後の行を伏せる。
 
         ``invalidateFilter()`` は全行に対してこれを呼ぶ。伏せる件数はたかだか
         削除した数なので、まず名前だけで弾き、一致した行についてのみフルパスを
         突き合わせる。全行でパス正規化すると、7,500件で数十msをGUIスレッドで
         消費してしまう。
         """
-        if not self._hidden_names:
+        if not self._hidden_names and self._tag_names is None:
             return True
         source = self.sourceModel()
         if not isinstance(source, MediaFileSystemModel):
@@ -188,7 +195,10 @@ class SortedFileSystemModel(QSortFilterProxyModel):
         index = source.index(source_row, 0, source_parent)
         if not index.isValid():
             return True
-        if os.path.normcase(source.fileName(index)) not in self._hidden_names:
+        name = os.path.normcase(source.fileName(index))
+        if self._tag_names is not None and (name not in self._tag_names or not source.isDir(index)):
+            return False
+        if name not in self._hidden_names:
             return True
         return navigation_key(source.filePath(index)) not in self._hidden_keys
 
