@@ -7,6 +7,7 @@ import sqlite3
 from threading import Event
 
 import pytest
+from PyQt6.QtCore import Qt
 
 from omnidesk import tag_store, tagging
 from omnidesk.cover_tags import Sources, build_dictionary, signature
@@ -425,3 +426,60 @@ def test_existing_database_preserves_same_cover_and_retries_stale(tmp_path):
         assert "成功 1" in run(db, {"model": "m", "tags": tags("hero")})
         assert tag_store.read_index(db, tmp_path, {"a"}).detected == {"a"}
         assert "省略 1" in run(db, {"error": True})
+
+
+@pytest.fixture
+def suggesting_panel(qtbot):
+    tab = FileBrowserTab()
+    qtbot.addWidget(tab)
+    panel = tab._tag_panel
+    tab.show()
+    qtbot.waitExposed(tab)
+    tab._tag_button.click()
+    panel.index = tag_store.Index(
+        tags={
+            ("general", "black_hair"): {"a", "b", "c"},
+            ("general", "black_skirt"): {"a", "b"},
+            ("general", "black"): {"a"},
+        }
+    )
+    panel.candidates()
+    yield panel
+    panel.popup.hide()
+
+
+@pytest.mark.parametrize("key", [Qt.Key.Key_Tab, Qt.Key.Key_Return, Qt.Key.Key_Enter])
+@pytest.mark.parametrize(
+    ("text", "moves", "expected"),
+    [("bla", 0, "black_hair"), ("bla", 1, "black_skirt"), ("black", 0, "black")],
+)
+def test_completion_key_chooses_highlighted_tag(
+    qtbot, suggesting_panel, key, text, moves, expected
+):
+    panel = suggesting_panel
+    qtbot.keyClicks(panel.edit, text)
+    assert panel.popup.isVisible()
+    for _ in range(moves):
+        qtbot.keyClick(panel.popup, Qt.Key.Key_Down)
+    qtbot.keyClick(panel.popup, key)
+    assert panel.terms == [("general", expected)]
+    assert not panel.edit.text()
+    assert not panel.popup.isVisible()
+
+
+def test_browsing_all_candidates_selects_nothing(qtbot, suggesting_panel):
+    panel = suggesting_panel
+    panel.suggest("")
+    assert panel.popup.isVisible()
+    qtbot.keyClick(panel.popup, Qt.Key.Key_Return)
+    assert not panel.terms
+
+
+def test_long_tag_is_not_truncated(qtbot, suggesting_panel):
+    panel = suggesting_panel
+    panel.terms = [("copyright", "ano_hi_mita_hana_no_namae_wo_bokutachi_wa_mada_shiranai.")]
+    panel.apply()
+    qtbot.wait(50)
+    chip = panel.chips.itemAt(0).widget()
+    assert chip.width() >= chip.sizeHint().width()
+    assert chip.fontMetrics().horizontalAdvance(chip.text()) < chip.width()

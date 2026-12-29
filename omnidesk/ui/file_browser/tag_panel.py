@@ -13,6 +13,7 @@ from weakref import WeakSet
 
 from PyQt6 import sip
 from PyQt6.QtCore import (
+    QEvent,
     QRunnable,
     QSettings,
     QSignalBlocker,
@@ -250,6 +251,9 @@ class TagPanel(QWidget):
         self.complete.setFilterMode(Qt.MatchFlag.MatchContains)
         self.complete.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
         self.complete.activated[str].connect(self.choose)
+        # QCompleter 自身のフィルタより後に付け、Tab / Enter を先に受け取る。
+        self.popup = self.complete.popup()
+        self.popup.installEventFilter(self)
         self.edit.textEdited.connect(self.suggest)
         self.edit.returnPressed.connect(self.enter)
         browse = QToolButton()
@@ -445,11 +449,46 @@ class TagPanel(QWidget):
             if (not category or category == kind) and (kind, tag) not in self.terms
         }
         self.suggestions.setStringList(list(self.options))
+        if self.popup.isVisible():
+            self._highlight(self.edit.text())
 
     def suggest(self, text):
         self.edit.setFocus()
         self.complete.setCompletionPrefix(text)
         self.complete.complete()
+        self._highlight(text)
+
+    def _highlight(self, text):
+        """確定される候補を選んでおく。完全一致があれば優先し、なければ先頭にする。
+
+        未入力のときは、Enter で意図しないタグが入らないよう何も選ばない。
+        """
+        text = text.strip().casefold()
+        model = self.complete.completionModel()
+        if not text or model is None or not model.rowCount():
+            return
+        first = model.index(0, 0)
+        exact = next((k for k, (_, tag) in self.options.items() if tag.casefold() == text), None)
+        found = (
+            model.match(first, Qt.ItemDataRole.DisplayRole, exact, 1, Qt.MatchFlag.MatchExactly)
+            if exact
+            else []
+        )
+        self.popup.setCurrentIndex(found[0] if found else first)
+
+    def eventFilter(self, watched, event):  # noqa: N802
+        """候補の一覧が開いている間、Tab / Enter で選択中の候補を確定する。"""
+        if (
+            watched is self.popup
+            and event.type() == QEvent.Type.KeyPress
+            and event.key() in (Qt.Key.Key_Tab, Qt.Key.Key_Return, Qt.Key.Key_Enter)
+            and self.popup.currentIndex().isValid()
+        ):
+            label = self.popup.currentIndex().data()
+            self.popup.hide()
+            self.choose(label)
+            return True
+        return super().eventFilter(watched, event)
 
     def enter(self):
         text = self.edit.text().strip().casefold()
@@ -496,7 +535,6 @@ class TagPanel(QWidget):
         chip_height = 0
         for term in self.terms:
             chip = QPushButton(term[1] + "  ×")
-            chip.setMaximumWidth(180)
             chip.setToolTip(term[1])
             chip.clicked.connect(partial(self.remove, term))
             self.chips.addWidget(chip)
