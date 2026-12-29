@@ -174,6 +174,47 @@ def test_panel_filters_only_current_tab(qtbot, tmp_path, sources):
     assert not panel.options
 
 
+@pytest.mark.parametrize("return_method", ["go_back", "go_up"])
+def test_panel_restores_folder_filter(qtbot, tmp_path, return_method):
+    parent = tmp_path / "棚"
+    folder = parent / "A"
+    folder.mkdir(parents=True)
+    (folder / "cover.jpg").touch()
+    (parent / "B").mkdir()
+    tab = FileBrowserTab()
+    qtbot.addWidget(tab)
+    panel = tab._tag_panel
+    panel.path = tmp_path / "tags.db"
+    with tag_store.connect(panel.path) as db:
+        tag_store.save(db, folder, "v", "m", tags("missing", "solo"))
+        tag_store.save(db, parent / "B", "v", "m", tags("missing"))
+    tab.navigate_to(parent)
+    tab._tag_button.click()
+    qtbot.waitUntil(lambda: bool(panel.options))
+    for tag in ("missing", "solo"):
+        panel.edit.setText(tag)
+        panel.enter()
+    panel.unmapped.setChecked(True)
+    assert len(panel.terms) == 2
+    assert tab._model.rowCount() == 1
+
+    tab.navigate_to(folder)
+    assert not panel.terms and not panel.unmapped.isChecked()
+    qtbot.waitUntil(lambda: tab._model.rowCount() == 1)
+    getattr(tab, return_method)()
+    qtbot.waitUntil(lambda: panel.pending == 0)
+    assert [tag for _, tag in panel.terms] == ["missing", "solo"]
+    assert panel.unmapped.isChecked()
+    assert tab._model.rowCount() == 1
+    assert tab._model.filePath(tab._model.index(0, 0)) == str(folder)
+
+    panel.clear()
+    tab.navigate_to(folder)
+    tab.go_up()
+    qtbot.waitUntil(lambda: panel.pending == 0 and tab._model.rowCount() == 2)
+    assert not panel.terms and not panel.unmapped.isChecked()
+
+
 def test_panel_runs_diff_and_rebuilds_without_inference(qtbot, tmp_path, sources, mocker):
     parent = tmp_path / "棚"
     folder = parent / "表紙"

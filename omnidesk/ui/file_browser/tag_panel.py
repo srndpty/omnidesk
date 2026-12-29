@@ -11,7 +11,15 @@ from threading import Event
 from weakref import WeakSet
 
 from PyQt6 import sip
-from PyQt6.QtCore import QRunnable, QSettings, QStringListModel, Qt, QThreadPool, QTimer
+from PyQt6.QtCore import (
+    QRunnable,
+    QSettings,
+    QSignalBlocker,
+    QStringListModel,
+    Qt,
+    QThreadPool,
+    QTimer,
+)
 from PyQt6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -169,6 +177,7 @@ class TagPanel(QWidget):
         self.index = tag_store.Index()
         self.total = 0
         self.terms = []
+        self._saved_filters: dict[Path, tuple[list[tuple[str, str]], bool]] = {}
         self.queue = SimpleQueue()
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.receive)
@@ -266,16 +275,19 @@ class TagPanel(QWidget):
             self.reload()
             self.edit.setFocus()
         else:
+            self._saved_filters.clear()
             self.clear()
 
     def navigated(self, *_):
         if self.root != self.tab.current_path():
+            if self.terms or self.unmapped.isChecked():
+                self._saved_filters[self.root] = (self.terms, self.unmapped.isChecked())
             self.root = self.tab.current_path()
             self.generation += 1
             self.detail_generation += 1
             self.cancel.set()
             self.index = tag_store.Index()
-            self.clear()
+            self._set_filter(*self._saved_filters.pop(self.root, ([], False)))
             self.message.hide()
             if not self.isHidden():
                 self.reload()
@@ -421,9 +433,13 @@ class TagPanel(QWidget):
         self.apply()
 
     def clear(self):
+        self._set_filter([], False)
+
+    def _set_filter(self, terms, unmapped):
         self.edit.clear()
-        self.terms.clear()
-        self.unmapped.setChecked(False)
+        self.terms = terms
+        with QSignalBlocker(self.unmapped):
+            self.unmapped.setChecked(unmapped)
         self.candidates()
         self.apply()
 
