@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from PyQt6.QtCore import QItemSelectionModel
 
 from omnidesk import tag_store
 from omnidesk.ui.directory_model import DirectoryModel
@@ -108,6 +109,45 @@ def test_return_with_filter_restores_position_and_reuses_index(qtbot, tab, shelf
     qtbot.waitUntil(lambda: panel.pending == 0)
     assert scroll_bar(tab).value() == position
     read_index.assert_not_called()
+
+
+@pytest.mark.parametrize("tile", [True, False])
+@pytest.mark.parametrize("stale_pending", [True, False])
+def test_tag_filter_change_keeps_matching_multi_selection(qtbot, tab, shelf, tile, stale_pending):
+    if not tile:
+        tab._handle_view_toggle_clicked()
+    view = tab._active_view()
+    flags = QItemSelectionModel.SelectionFlag
+    flag = flags.Select if tile else flags.Select | flags.Rows
+    view.selectionModel().clear()
+    for name in ("200", "201", "205", "300"):
+        view.selectionModel().setCurrentIndex(tab._model.index(str(shelf / name)), flag)
+    if stale_pending:
+        tab._pending_selection_path = shelf / "210"
+
+    def selected_names():
+        return sorted(path.name for path in tab._selected_paths())
+
+    # 絞り込みの追加: 全件が残る。中央寄せの再試行が終わっても1件に戻らない。
+    tab._apply_tag_filter({f"{number:03d}" for number in range(100, FOLDER_COUNT)})
+    assert selected_names() == ["200", "201", "205", "300"]
+    assert current_name(tab) == "300"
+    qtbot.wait(900)
+    assert selected_names() == ["200", "201", "205", "300"]
+
+    # 現在項目だけが外れる: 残りの選択は保ち、その先頭を現在項目にする。
+    tab._apply_tag_filter({f"{number:03d}" for number in range(100, 300)})
+    assert selected_names() == ["200", "201", "205"]
+    assert current_name(tab) == "200"
+
+    # 絞り込みの解除でも保つ。
+    tab._apply_tag_filter(None)
+    qtbot.wait(900)
+    assert selected_names() == ["200", "201", "205"]
+
+    # 選択が1件も残らなければ先頭を選ぶ。
+    tab._apply_tag_filter({"010", "011"})
+    assert selected_names() == ["010"]
 
 
 def test_unselectable_pending_path_does_not_block_first_row(qtbot, tab, shelf):

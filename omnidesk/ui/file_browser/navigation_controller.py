@@ -102,6 +102,8 @@ class FileBrowserNavigationMixin(_NavigationMixinBase):
 
         def _select_pending_path_if_ready(self) -> bool: ...
 
+        def _selected_paths(self) -> list[Path]: ...
+
         def _update_action_states(self) -> None: ...
 
         def _update_navigation_button_states(self) -> None: ...
@@ -231,17 +233,22 @@ class FileBrowserNavigationMixin(_NavigationMixinBase):
 
     def _apply_tag_filter(self, names: set[str] | None) -> None:
         """タグ条件を一覧へ反映し、作り直しで失われる選択と位置を戻す。"""
-        selected = self._selected_index_path()
+        current = self._selected_index_path()
+        selected = self._selected_paths()
         if not self._model.set_tag_names(names):
             return
         self._restart_thumbnail_requests()
         if not self._model.rowCount() or self._restore_view_position():
             return
-        target = self._pending_selection_path or selected
+        center = QAbstractItemView.ScrollHint.PositionAtCenter
+        pending = self._pending_selection_path
         self._selection_restore_controller.clear_pending()
-        if target is None or not self._select_path(
-            target, QAbstractItemView.ScrollHint.PositionAtCenter
-        ):
+        # 複数選択は利用者が選んだものなので、残っている選択待ちより優先する。
+        if pending is not None and len(selected) <= 1 and self._select_path(pending, center):
+            return
+        if self._selection_restore_controller.select_paths(selected, current, center):
+            return
+        if current is None or not self._select_path(current, center):
             self._select_first_row()
 
     def current_path(self) -> Path:

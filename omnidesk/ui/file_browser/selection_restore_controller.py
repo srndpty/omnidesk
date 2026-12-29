@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from pathlib import Path
 
-from PyQt6.QtCore import QItemSelectionModel, QObject, QTimer
+from PyQt6.QtCore import QItemSelection, QItemSelectionModel, QObject, QTimer
 from PyQt6.QtWidgets import QAbstractItemView
 
 from ..file_browser_selection import pending_selection_action
@@ -77,7 +77,9 @@ class SelectionRestoreController:
             return False
         view = self._active_view()
         selection_model = view.selectionModel()
-        if selection_model:
+        # 中央寄せの再試行（defer_settle=False）は位置だけを直す。選び直すと、
+        # その項目を含む複数選択が1件に戻ってしまう。
+        if selection_model and (defer_settle or selection_model.currentIndex() != index):
             selection_model.setCurrentIndex(
                 index,
                 QItemSelectionModel.SelectionFlag.ClearAndSelect,
@@ -90,6 +92,45 @@ class SelectionRestoreController:
         view.scrollTo(index, scroll_hint)
         if defer_settle and scroll_hint == QAbstractItemView.ScrollHint.PositionAtCenter:
             self._defer_scroll(path, scroll_hint)
+        return True
+
+    def select_paths(
+        self,
+        paths: list[Path],
+        current: Path | None,
+        scroll_hint: QAbstractItemView.ScrollHint,
+    ) -> bool:
+        """表示中のものをまとめて選ぶ。1件も表示されていなければ偽を返す。
+
+        ``current`` が表示されていなければ、選んだうち先頭の行を現在項目にする。
+        """
+        indexes = [self._model.index(str(path)) for path in paths]
+        rows = sorted({index.row() for index in indexes if index.isValid()})
+        if not rows:
+            return False
+        if current is None or not self._model.index(str(current)).isValid():
+            current = Path(self._model.filePath(self._model.index(rows[0], 0)))
+        self.select_path(current, scroll_hint)
+
+        view = self._active_view()
+        selection_model = view.selectionModel()
+        if selection_model is None:
+            return False
+        # タイル表示のクリックは名前列だけを選ぶので、行全体の選択と混ぜない。
+        whole_row = view.selectionBehavior() == QAbstractItemView.SelectionBehavior.SelectRows
+        last_column = self._model.columnCount() - 1 if whole_row else 0
+        selection = QItemSelection()
+        start = 0
+        for end in range(1, len(rows) + 1):
+            # 連続する行は1つの範囲にまとめ、大量選択でも範囲の数を抑える。
+            if end < len(rows) and rows[end] == rows[end - 1] + 1:
+                continue
+            selection.select(
+                self._model.index(rows[start], 0),
+                self._model.index(rows[end - 1], last_column),
+            )
+            start = end
+        selection_model.select(selection, QItemSelectionModel.SelectionFlag.ClearAndSelect)
         return True
 
     def refresh_and_select(self, path: Path, *, preserve_selection: bool = True) -> None:
