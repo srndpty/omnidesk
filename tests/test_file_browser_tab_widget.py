@@ -3087,7 +3087,17 @@ def test_forced_refresh_timeout_abandons_instead_of_finishing(
     tab = FileBrowserTab()
     qtbot.addWidget(tab)
     tab.navigate_to(tmp_path)
-    qtbot.waitUntil(lambda: tab._model.rowCount() == 1, timeout=5000)
+    source = tab._source_model
+    # 開いた直後の追いつき走査まで終える。行が出ただけで進むと、その完了通知が
+    # 保険タイマーより先に届き、再読込が正しく仕上がってしまう。
+    qtbot.waitUntil(
+        lambda: (
+            tab._model.rowCount() == 1
+            and source.last_completed_scan_generation == source.scan_generation
+        ),
+        timeout=5000,
+    )
+    tab._model.stop_watching()
     completions: list[Path] = []
     monkeypatch.setattr(
         tab, "_complete_refresh", lambda target, *, force=False: completions.append(target)

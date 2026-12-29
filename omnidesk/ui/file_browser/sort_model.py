@@ -173,11 +173,23 @@ class SortedFileSystemModel(QSortFilterProxyModel):
         if not remaining:
             self._hidden_reconcile_timer.stop()
 
-    def set_tag_names(self, names: set[str] | None) -> None:
-        """検索対象を直下のフォルダ名で指定する。空集合は該当なし。"""
-        if names != self._tag_names:
-            self._tag_names = names
-            self.invalidateFilter()
+    def set_tag_names(self, names: set[str] | None) -> bool:
+        """検索対象を直下のフォルダ名で指定する。空集合は該当なし。
+
+        変わったときは行を作り直して真を返す。選択は失われるので、呼び出し側で戻す。
+        """
+        if names == self._tag_names:
+            return False
+        self._tag_names = names
+        self._media_source().reset_rows()
+        return True
+
+    def stage_tag_names(self, names: set[str] | None) -> None:
+        """直後の ``setRootPath()`` から使う検索対象を、行を作り直さずに設定する。
+
+        移動前の一覧に新しい条件を当てると、すぐ捨てる行の並べ替えが走ってしまう。
+        """
+        self._tag_names = names
 
     def filterAcceptsRow(self, source_row: int, source_parent: QModelIndex) -> bool:  # noqa: N802
         """タグ条件に合うフォルダを残し、削除直後の行を伏せる。
@@ -438,10 +450,14 @@ class SortedFileSystemModel(QSortFilterProxyModel):
     def setRootPath(self, path: str) -> QModelIndex:  # noqa: N802 - Qt-style API
         self._clear_meta_cache()
         # 別ディレクトリでは、伏せる指定を持ち越さない。
+        hidden_keys = set(self._hidden_keys)
         self._hidden_keys.clear()
         self._hidden_names.clear()
         self._hidden_reconcile_timer.stop()
-        return self.mapFromSource(self._media_source().setRootPath(path))
+        root_index = self._media_source().setRootPath(path)
+        # 伏せていた削除済みの行が、戻ったときに一瞬現れないようにする。
+        self._media_source().discard_snapshot_entries(hidden_keys)
+        return self.mapFromSource(root_index)
 
     def rootPath(self) -> str:  # noqa: N802 - Qt-style API
         return self._media_source().rootPath()

@@ -7,6 +7,7 @@ import sqlite3
 from threading import Event
 
 import pytest
+from PyQt6.QtCore import Qt
 
 from omnidesk import tag_store, tagging
 from omnidesk.cover_tags import Sources, build_dictionary, signature
@@ -172,6 +173,47 @@ def test_panel_filters_only_current_tab(qtbot, tmp_path, sources):
     assert not panel.terms
     qtbot.waitUntil(lambda: panel.pending == 0)
     assert not panel.options
+
+
+@pytest.mark.parametrize("return_method", ["go_back", "go_up"])
+def test_panel_restores_folder_filter(qtbot, tmp_path, return_method):
+    parent = tmp_path / "棚"
+    folder = parent / "A"
+    folder.mkdir(parents=True)
+    (folder / "cover.jpg").touch()
+    (parent / "B").mkdir()
+    tab = FileBrowserTab()
+    qtbot.addWidget(tab)
+    panel = tab._tag_panel
+    panel.path = tmp_path / "tags.db"
+    with tag_store.connect(panel.path) as db:
+        tag_store.save(db, folder, "v", "m", tags("missing", "solo"))
+        tag_store.save(db, parent / "B", "v", "m", tags("missing"))
+    tab.navigate_to(parent)
+    tab._tag_button.click()
+    qtbot.waitUntil(lambda: bool(panel.options))
+    for tag in ("missing", "solo"):
+        panel.edit.setText(tag)
+        panel.enter()
+    panel.unmapped.setChecked(True)
+    assert len(panel.terms) == 2
+    assert tab._model.rowCount() == 1
+
+    tab.navigate_to(folder)
+    assert not panel.terms and not panel.unmapped.isChecked()
+    qtbot.waitUntil(lambda: tab._model.rowCount() == 1)
+    getattr(tab, return_method)()
+    qtbot.waitUntil(lambda: panel.pending == 0)
+    assert [tag for _, tag in panel.terms] == ["missing", "solo"]
+    assert panel.unmapped.isChecked()
+    assert tab._model.rowCount() == 1
+    assert tab._model.filePath(tab._model.index(0, 0)) == str(folder)
+
+    panel.clear()
+    tab.navigate_to(folder)
+    tab.go_up()
+    qtbot.waitUntil(lambda: panel.pending == 0 and tab._model.rowCount() == 2)
+    assert not panel.terms and not panel.unmapped.isChecked()
 
 
 def test_panel_runs_diff_and_rebuilds_without_inference(qtbot, tmp_path, sources, mocker):
@@ -384,3 +426,60 @@ def test_existing_database_preserves_same_cover_and_retries_stale(tmp_path):
         assert "成功 1" in run(db, {"model": "m", "tags": tags("hero")})
         assert tag_store.read_index(db, tmp_path, {"a"}).detected == {"a"}
         assert "省略 1" in run(db, {"error": True})
+
+
+@pytest.fixture
+def suggesting_panel(qtbot):
+    tab = FileBrowserTab()
+    qtbot.addWidget(tab)
+    panel = tab._tag_panel
+    tab.show()
+    qtbot.waitExposed(tab)
+    tab._tag_button.click()
+    panel.index = tag_store.Index(
+        tags={
+            ("general", "black_hair"): {"a", "b", "c"},
+            ("general", "black_skirt"): {"a", "b"},
+            ("general", "black"): {"a"},
+        }
+    )
+    panel.candidates()
+    yield panel
+    panel.popup.hide()
+
+
+@pytest.mark.parametrize("key", [Qt.Key.Key_Tab, Qt.Key.Key_Return, Qt.Key.Key_Enter])
+@pytest.mark.parametrize(
+    ("text", "moves", "expected"),
+    [("bla", 0, "black_hair"), ("bla", 1, "black_skirt"), ("black", 0, "black")],
+)
+def test_completion_key_chooses_highlighted_tag(
+    qtbot, suggesting_panel, key, text, moves, expected
+):
+    panel = suggesting_panel
+    qtbot.keyClicks(panel.edit, text)
+    assert panel.popup.isVisible()
+    for _ in range(moves):
+        qtbot.keyClick(panel.popup, Qt.Key.Key_Down)
+    qtbot.keyClick(panel.popup, key)
+    assert panel.terms == [("general", expected)]
+    assert not panel.edit.text()
+    assert not panel.popup.isVisible()
+
+
+def test_browsing_all_candidates_selects_nothing(qtbot, suggesting_panel):
+    panel = suggesting_panel
+    panel.suggest("")
+    assert panel.popup.isVisible()
+    qtbot.keyClick(panel.popup, Qt.Key.Key_Return)
+    assert not panel.terms
+
+
+def test_long_tag_is_not_truncated(qtbot, suggesting_panel):
+    panel = suggesting_panel
+    panel.terms = [("copyright", "ano_hi_mita_hana_no_namae_wo_bokutachi_wa_mada_shiranai.")]
+    panel.apply()
+    qtbot.wait(50)
+    chip = panel.chips.itemAt(0).widget()
+    assert chip.width() >= chip.sizeHint().width()
+    assert chip.fontMetrics().horizontalAdvance(chip.text()) < chip.width()

@@ -21,9 +21,11 @@ from PyQt6.QtWidgets import (
 from ..file_browser_helpers import deletion_replacement_path
 from ..file_browser_navigation import (
     DirectoryFingerprint,
+    ViewPosition,
     directory_fingerprint,
     directory_fingerprint_changed,
     navigation_history_step,
+    navigation_key,
     navigation_target,
     path_to_focus_after_go_up,
     same_navigation_path,
@@ -34,6 +36,7 @@ from .selection_restore_controller import SelectionRestoreController
 from .settled_scroll_controller import SettledScrollController
 from .sort_model import SortedFileSystemModel
 from .sort_refresh_controller import SortRefreshController
+from .tag_panel import TagPanel
 from .view_mode_controller import ViewModeController
 from .views import _FileTileView, _FileTreeView
 
@@ -63,6 +66,9 @@ class FileBrowserNavigationMixin(_NavigationMixinBase):
         _navigation_history: list[Path]
         _path_edit: QLineEdit
         _preserve_selection_on_refresh: bool
+        _pending_view_position: ViewPosition | None
+        _view_positions: dict[str, ViewPosition]
+        _tag_panel: TagPanel
         _sort_refresh_controller: SortRefreshController
         _selection_restore_controller: SelectionRestoreController
         _settled_scroll_controller: SettledScrollController
@@ -96,6 +102,8 @@ class FileBrowserNavigationMixin(_NavigationMixinBase):
 
         def _select_pending_path_if_ready(self) -> bool: ...
 
+        def _selected_paths(self) -> list[Path]: ...
+
         def _update_action_states(self) -> None: ...
 
         def _update_navigation_button_states(self) -> None: ...
@@ -128,6 +136,17 @@ class FileBrowserNavigationMixin(_NavigationMixinBase):
             self._navigation_history.append(current)
             self._forward_history.clear()
 
+        if not target_is_current:
+            self._remember_view_position(current)
+            self._pending_view_position = (
+                self._view_positions.get(navigation_key(target)) if from_history else None
+            )
+            pending = self._pending_selection_path
+            if pending is not None and not same_navigation_path(pending.parent, target):
+                # 絞り込みなどで選べないまま残った、別フォルダの選択待ちを持ち越さない。
+                # 残すと、移動先で先頭の項目が選ばれなくなる。
+                self._selection_restore_controller.clear_pending()
+
         self._current_path = target
         if not target_is_current:
             self._current_directory_has_local_changes = False
@@ -136,6 +155,8 @@ class FileBrowserNavigationMixin(_NavigationMixinBase):
         self._has_loaded_root = True
         self._path_edit.setText(str(target))
 
+        # 移動先のタグ条件は、行が並ぶ前に決めておく（後からだと並べ直しになる）。
+        self._tag_panel.navigated()
         root_index = self._model.setRootPath(str(target))
         self._tree_view.setRootIndex(root_index)
         self._tile_view.setRootIndex(root_index)
@@ -146,7 +167,9 @@ class FileBrowserNavigationMixin(_NavigationMixinBase):
         self.directoryChanged.emit(target)
 
         deferred_selection = from_history and self._pending_selection_path is not None
-        if deferred_selection:
+        if self._restore_view_position():
+            pass
+        elif deferred_selection:
             self._schedule_select_pending_or_first_row()
         else:
             self._select_pending_or_first_row()
@@ -159,6 +182,74 @@ class FileBrowserNavigationMixin(_NavigationMixinBase):
             round((time.monotonic() - started_at) * 1000),
         )
         return True
+
+    def _remember_view_position(self, directory: Path) -> None:
+        """離れるフォルダのスクロール位置と選択を覚える。"""
+        if not self._has_loaded_root or not self._model.rowCount():
+            return
+        view = self._active_view()
+        scroll_bar, viewport = view.verticalScrollBar(), view.viewport()
+        assert scroll_bar is not None and viewport is not None
+        self._view_positions[navigation_key(directory)] = ViewPosition(
+            scroll=scroll_bar.value(),
+            width=viewport.width(),
+            tile=view is self._tile_view,
+            selected=self._selected_index_path(),
+        )
+
+    def _restore_view_position(self) -> bool:
+        """覚えたスクロール位置と選択を戻す。まだ行が無ければ保留を続ける。
+
+        表示形式や幅が変わっていたら同じ値でも別の場所になるので、既存の
+        「開いていた項目を中央へ寄せる」復元に任せる。
+        """
+        position = self._pending_view_position
+        if position is None or not self._model.rowCount():
+            return False
+        self._pending_view_position = None
+        view = self._active_view()
+        scroll_bar, viewport = view.verticalScrollBar(), view.viewport()
+        assert scroll_bar is not None and viewport is not None
+        # 幅はスクロールバーの有無で変わるので、配置し終えてから比べる。
+        if view is self._tile_view:
+            self._tile_view.layout_all()
+        else:
+            self._tree_view.doItemsLayout()  # pyright: ignore[reportAttributeAccessIssue]
+        if position.tile != (view is self._tile_view):
+            return False
+        if position.tile and position.width != viewport.width():
+            return False
+        selected = self._pending_selection_path or position.selected
+        self._selection_restore_controller.clear_pending()
+        if selected is None or not self._select_path(selected):
+            self._select_first_row()
+        # 前の復元が残した「中央へ寄せる」再試行に、戻した位置を上書きさせない。
+        self._settled_scroll_controller.cancel()
+        scroll_bar.setValue(position.scroll)
+        current = view.currentIndex()
+        if current.isValid() and not view.visualRect(current).intersects(viewport.rect()):
+            view.scrollTo(current)
+        return True
+
+    def _apply_tag_filter(self, names: set[str] | None) -> None:
+        """タグ条件を一覧へ反映し、作り直しで失われる選択と位置を戻す。"""
+        current = self._selected_index_path()
+        selected = self._selected_paths()
+        if not self._model.set_tag_names(names):
+            return
+        self._restart_thumbnail_requests()
+        if not self._model.rowCount() or self._restore_view_position():
+            return
+        center = QAbstractItemView.ScrollHint.PositionAtCenter
+        pending = self._pending_selection_path
+        self._selection_restore_controller.clear_pending()
+        # 複数選択は利用者が選んだものなので、残っている選択待ちより優先する。
+        if pending is not None and len(selected) <= 1 and self._select_path(pending, center):
+            return
+        if self._selection_restore_controller.select_paths(selected, current, center):
+            return
+        if current is None or not self._select_path(current, center):
+            self._select_first_row()
 
     def current_path(self) -> Path:
         return self._current_path
@@ -259,6 +350,7 @@ class FileBrowserNavigationMixin(_NavigationMixinBase):
             self._navigation_history = step.back_history
             self._forward_history = step.forward_history
             self._update_navigation_button_states()
+            self.focus_view()
         else:
             self._pending_selection_path = old_pending
             self._pending_selection_scroll_hint = old_scroll_hint
@@ -277,6 +369,7 @@ class FileBrowserNavigationMixin(_NavigationMixinBase):
             self._navigation_history = step.back_history
             self._forward_history = step.forward_history
             self._update_navigation_button_states()
+            self.focus_view()
 
     def go_up(self) -> None:
         """Navigate to the parent directory."""
@@ -289,7 +382,9 @@ class FileBrowserNavigationMixin(_NavigationMixinBase):
         old_scroll_hint = self._pending_selection_scroll_hint
         self._pending_selection_path = path_to_focus
         self._pending_selection_scroll_hint = QAbstractItemView.ScrollHint.PositionAtCenter
-        if not self.navigate_to(parent, from_history=True):
+        if self.navigate_to(parent, from_history=True):
+            self.focus_view()
+        else:
             self._pending_selection_path = old_pending
             self._pending_selection_scroll_hint = old_scroll_hint
 
@@ -314,7 +409,7 @@ class FileBrowserNavigationMixin(_NavigationMixinBase):
         self._update_media_mode(self._current_path, select_default=False)
 
         deferred_selection = self._selection_restore_controller.is_scheduled()
-        if not deferred_selection:
+        if not self._restore_view_position() and not deferred_selection:
             self._select_pending_or_first_row()
 
         self._configure_header_sections()
@@ -331,7 +426,8 @@ class FileBrowserNavigationMixin(_NavigationMixinBase):
         file_info = self._model.fileInfo(index)
         target = Path(file_info.absoluteFilePath())
         if file_info.isDir():
-            self.navigate_to(target)
+            if self.navigate_to(target):
+                self.focus_view()
         else:
             self._open_file(target)
 

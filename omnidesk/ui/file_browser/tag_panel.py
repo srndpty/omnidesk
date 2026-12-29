@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
+from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
 from queue import SimpleQueue
@@ -11,7 +12,16 @@ from threading import Event
 from weakref import WeakSet
 
 from PyQt6 import sip
-from PyQt6.QtCore import QRunnable, QSettings, QStringListModel, Qt, QThreadPool, QTimer
+from PyQt6.QtCore import (
+    QEvent,
+    QRunnable,
+    QSettings,
+    QSignalBlocker,
+    QStringListModel,
+    Qt,
+    QThreadPool,
+    QTimer,
+)
 from PyQt6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -27,7 +37,6 @@ from PyQt6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSizePolicy,
-    QStyle,
     QToolButton,
     QVBoxLayout,
     QWidget,
@@ -71,6 +80,27 @@ class Task(QRunnable):
 def query(path, operation):
     with tag_store.connect(path) as db:
         return operation(db)
+
+
+def load_index(path, root, names, known, index):
+    """DBも対象も前回から変わっていなければ、読み直さずに ``index`` を返す。
+
+    数千フォルダの全タグを読むと数百msかかり、その間は画面の応答も鈍る。
+    """
+    source = (names, tag_store.stamp(path))
+    if source == known:
+        return source, index
+    return source, query(path, lambda db: tag_store.read_index(db, root, names))
+
+
+@dataclass
+class FolderState:
+    """フォルダごとに覚える検索条件と、読み込み済みの索引。"""
+
+    terms: list[tuple[str, str]] = field(default_factory=list)
+    unmapped: bool = False
+    index: tag_store.Index = field(default_factory=tag_store.Index)
+    source: tuple | None = None
 
 
 def show_text(parent, title, content):
@@ -159,6 +189,8 @@ def configure(parent, settings):
 
 class TagPanel(QWidget):
     _panels = WeakSet()
+    # 索引は大きいので、直近のフォルダの分だけ持つ。検索条件はすべて覚えておく。
+    CACHED_INDEXES = 3
 
     def __init__(self, tab):
         super().__init__(tab)
@@ -169,6 +201,10 @@ class TagPanel(QWidget):
         self.index = tag_store.Index()
         self.total = 0
         self.terms = []
+        self._states: dict[Path, FolderState] = {}
+        # index の読み込み元（対象フォルダ名の集合と、DBの印）。
+        self._source: tuple | None = None
+        self._loading: frozenset[str] | None = None
         self.queue = SimpleQueue()
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.receive)
@@ -215,6 +251,9 @@ class TagPanel(QWidget):
         self.complete.setFilterMode(Qt.MatchFlag.MatchContains)
         self.complete.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
         self.complete.activated[str].connect(self.choose)
+        # QCompleter 自身のフィルタより後に付け、Tab / Enter を先に受け取る。
+        self.popup = self.complete.popup()
+        self.popup.installEventFilter(self)
         self.edit.textEdited.connect(self.suggest)
         self.edit.returnPressed.connect(self.enter)
         browse = QToolButton()
@@ -251,7 +290,6 @@ class TagPanel(QWidget):
         self.message.hide()
         self.options = {}
         self.hide()
-        tab.directoryChanged.connect(self.navigated)
         tab._source_model.directoryLoaded.connect(self.reload)
 
     def settings(self):
@@ -266,19 +304,29 @@ class TagPanel(QWidget):
             self.reload()
             self.edit.setFocus()
         else:
+            for state in self._states.values():
+                state.terms, state.unmapped = [], False
             self.clear()
 
-    def navigated(self, *_):
-        if self.root != self.tab.current_path():
-            self.root = self.tab.current_path()
-            self.generation += 1
-            self.detail_generation += 1
-            self.cancel.set()
-            self.index = tag_store.Index()
-            self.clear()
-            self.message.hide()
-            if not self.isHidden():
-                self.reload()
+    def navigated(self):
+        """移動先の条件へ切り替える。一覧の行が入れ替わる直前にタブから呼ばれる。"""
+        if self.root == self.tab.current_path():
+            return
+        self._states[self.root] = FolderState(
+            self.terms, self.unmapped.isChecked(), self.index, self._source
+        )
+        self.root = self.tab.current_path()
+        state = self._states.pop(self.root, None) or FolderState()
+        for old in list(self._states.values())[: -self.CACHED_INDEXES]:
+            old.index, old.source = tag_store.Index(), None
+        self.generation += 1
+        self.detail_generation += 1
+        self.cancel.set()
+        self.index, self._source, self._loading = state.index, state.source, None
+        self.total = len(state.source[0]) if state.source else 0
+        self._restore_inputs(state.terms, state.unmapped)
+        self.tab._model.stage_tag_names(self._show_filter())
+        self.message.hide()
 
     def submit(self, kind, operation):
         self.pending += 1
@@ -289,16 +337,18 @@ class TagPanel(QWidget):
     def folders(self):
         return [e for e in self.tab._source_model.entries() if e.is_dir]
 
-    def reload(self, *_):
+    def reload(self, *_, force=False):
         if self.isHidden():
             return
+        names = frozenset(os.path.normcase(e.name) for e in self.folders())
+        if names == self._loading and not force:
+            # 開いた直後は走査が2回完了する。同じ対象を二重に読まない。
+            return
         self.generation += 1
-        names = {os.path.normcase(e.name) for e in self.folders()}
-        root = self.root
+        self._loading = names
         self.total = len(names)
-        self.submit(
-            "index", partial(query, self.path, lambda db: tag_store.read_index(db, root, names))
-        )
+        known = None if force else self._source
+        self.submit("index", partial(load_index, self.path, self.root, names, known, self.index))
 
     def notify(self, message):
         self.message.setText(message)
@@ -320,17 +370,21 @@ class TagPanel(QWidget):
                     self.notify(error or value)
                 for panel in list(self._panels):
                     if not sip.isdeleted(panel) and panel.path == self.path:
-                        panel.reload()
+                        panel.reload(force=True)
             elif generation == (self.detail_generation if kind == "details" else self.generation):
+                if kind == "index":
+                    self._loading = None
                 if error:
                     if kind == "details":
                         show_text(self, "表紙のタグ", error)
                     else:
                         self.notify(error)
                 elif kind == "index":
-                    self.index = value
-                    self.candidates()
-                    self.apply()
+                    self._source, index = value
+                    if index is not self.index:
+                        self.index = index
+                        self.candidates()
+                        self.apply()
                 else:
                     show_text(self, "表紙のタグ", value)
         if not self.pending:
@@ -395,11 +449,46 @@ class TagPanel(QWidget):
             if (not category or category == kind) and (kind, tag) not in self.terms
         }
         self.suggestions.setStringList(list(self.options))
+        if self.popup.isVisible():
+            self._highlight(self.edit.text())
 
     def suggest(self, text):
         self.edit.setFocus()
         self.complete.setCompletionPrefix(text)
         self.complete.complete()
+        self._highlight(text)
+
+    def _highlight(self, text):
+        """確定される候補を選んでおく。完全一致があれば優先し、なければ先頭にする。
+
+        未入力のときは、Enter で意図しないタグが入らないよう何も選ばない。
+        """
+        text = text.strip().casefold()
+        model = self.complete.completionModel()
+        if not text or model is None or not model.rowCount():
+            return
+        first = model.index(0, 0)
+        exact = next((k for k, (_, tag) in self.options.items() if tag.casefold() == text), None)
+        found = (
+            model.match(first, Qt.ItemDataRole.DisplayRole, exact, 1, Qt.MatchFlag.MatchExactly)
+            if exact
+            else []
+        )
+        self.popup.setCurrentIndex(found[0] if found else first)
+
+    def eventFilter(self, watched, event):  # noqa: N802
+        """候補の一覧が開いている間、Tab / Enter で選択中の候補を確定する。"""
+        if (
+            watched is self.popup
+            and event.type() == QEvent.Type.KeyPress
+            and event.key() in (Qt.Key.Key_Tab, Qt.Key.Key_Return, Qt.Key.Key_Enter)
+            and self.popup.currentIndex().isValid()
+        ):
+            label = self.popup.currentIndex().data()
+            self.popup.hide()
+            self.choose(label)
+            return True
+        return super().eventFilter(watched, event)
 
     def enter(self):
         text = self.edit.text().strip().casefold()
@@ -421,32 +510,45 @@ class TagPanel(QWidget):
         self.apply()
 
     def clear(self):
-        self.edit.clear()
-        self.terms.clear()
-        self.unmapped.setChecked(False)
-        self.candidates()
+        self._set_filter([], False)
+
+    def _set_filter(self, terms, unmapped):
+        self._restore_inputs(terms, unmapped)
         self.apply()
 
+    def _restore_inputs(self, terms, unmapped):
+        self.edit.clear()
+        self.terms = terms
+        with QSignalBlocker(self.unmapped):
+            self.unmapped.setChecked(unmapped)
+        self.candidates()
+
     def apply(self, *_):
+        self.tab._apply_tag_filter(self._show_filter())
+
+    def _show_filter(self):
+        """選択中のタグと集計を表示し、条件に合うフォルダ名を返す。"""
         while self.chips.count():
             item = self.chips.takeAt(0)
             if item.widget():
                 item.widget().deleteLater()
+        chip_height = 0
         for term in self.terms:
             chip = QPushButton(term[1] + "  ×")
-            chip.setMaximumWidth(180)
             chip.setToolTip(term[1])
             chip.clicked.connect(partial(self.remove, term))
             self.chips.addWidget(chip)
+            # テーマの余白を反映させてから高さを測る。
+            chip.ensurePolished()
+            chip_height = max(chip_height, chip.sizeHint().height())
         self.chips.addStretch()
         self.chip_area.setVisible(bool(self.terms))
         if self.terms:
-            self.chip_area.setFixedHeight(
-                self.chips.sizeHint().height()
-                + self.style().pixelMetric(QStyle.PixelMetric.PM_ScrollBarExtent)
-            )
+            scroll_bar = self.chip_area.horizontalScrollBar()
+            assert scroll_bar is not None
+            self.chip_area.setFixedHeight(chip_height + scroll_bar.sizeHint().height())
         names = self.index.match(self.terms, self.unmapped.isChecked())
-        self.tab._model.set_tag_names(names)
         count = f"{len(names)} / {self.total}件　" if names is not None else ""
         self.summary.setText(count + self.index.summary())
         self.summary.setToolTip(self.summary.text())
+        return names

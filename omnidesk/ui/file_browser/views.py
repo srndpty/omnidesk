@@ -665,6 +665,42 @@ class _FileTileView(_BaseFileViewMixin, QListView):
             return
         super().scrollContentsBy(dx, dy)
 
+    def ensure_laid_out(self) -> None:
+        """未配置の行が残っていれば、全行をその場で配置する。
+
+        Batched では末尾まで配置されるのに数百msかかり、その間は深い位置へ
+        スクロールできない。位置を復元するときだけ一括で配置する
+        （固定グリッドなので 5,900 件で約30ms）。
+        """
+        model = self.model()
+        count = model.rowCount(self.rootIndex()) if model is not None else 0
+        if model is None or not count:
+            return
+        if not self.visualRect(model.index(count - 1, 0, self.rootIndex())).isEmpty():
+            return
+        self.layout_all()
+
+    def layout_all(self) -> None:
+        """全行をその場で配置し、スクロールバーの有無も含めて幅を確定させる。
+
+        バーの表示は配置のあとイベントループを回って初めて変わり、幅が変わると
+        列数も変わって位置がずれる。先に出した状態で配置し、不要だったときだけ
+        やり直す。
+        """
+        viewport = self.viewport()
+        assert viewport is not None
+        policy = self.verticalScrollBarPolicy()
+        self.setLayoutMode(QListView.LayoutMode.SinglePass)
+        try:
+            self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
+            width = viewport.width()
+            self.doItemsLayout()  # pyright: ignore[reportAttributeAccessIssue]
+            self.setVerticalScrollBarPolicy(policy)
+            if viewport.width() != width:
+                self.doItemsLayout()  # pyright: ignore[reportAttributeAccessIssue]
+        finally:
+            self.setLayoutMode(QListView.LayoutMode.Batched)
+
     def setRootIndex(self, index: QModelIndex) -> None:  # noqa: N802
         # 別のディレクトリを表示するときは、前の位置を持ち越さない。
         self._layout_update_guard.finish(apply_scroll=False)

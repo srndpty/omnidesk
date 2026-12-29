@@ -40,7 +40,7 @@ from .file_browser.views import (
     navigation_event_without_control,
 )
 from .file_browser_background import FileBrowserThumbnailScheduler
-from .file_browser_navigation import DirectoryFingerprint
+from .file_browser_navigation import DirectoryFingerprint, ViewPosition
 from .file_operation_jobs import FileOperationJob, FileOperationSignals
 from .media_file_system_model import MediaFileSystemModel
 from .qt_lifetime import own_by_application
@@ -93,6 +93,8 @@ class FileBrowserTab(
         self._navigation_history: list[Path] = []
         self._forward_history: list[Path] = []
         self._has_loaded_root = False
+        self._view_positions: dict[str, ViewPosition] = {}
+        self._pending_view_position: ViewPosition | None = None
         self._current_directory_fingerprint: DirectoryFingerprint | None = None
         self._current_directory_has_local_changes = False
         self._is_active = False
