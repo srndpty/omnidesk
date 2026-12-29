@@ -5,12 +5,13 @@ from __future__ import annotations
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from PyQt6.QtCore import QItemSelectionModel, Qt
+from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QAction, QActionGroup, QKeySequence, QShortcut
 from PyQt6.QtWidgets import QAbstractItemView, QLineEdit, QMenu, QToolButton, QWidget
 
 from ..file_browser_helpers import file_action_states
 from .clipboard import _ClipboardPayload
+from .views import select_only
 
 _ActionsMixinBase = QWidget if TYPE_CHECKING else object
 
@@ -178,10 +179,7 @@ class FileBrowserActionsMixin(_ActionsMixinBase):
         index = view.indexAt(point)
         selection_model = view.selectionModel()
         if index.isValid() and selection_model and not selection_model.isSelected(index):
-            selection_model.setCurrentIndex(
-                index,
-                QItemSelectionModel.SelectionFlag.ClearAndSelect,
-            )
+            select_only(view, index)
         self._update_action_states()
         menu = QMenu(self)
         menu.addAction(self._rename_action)
