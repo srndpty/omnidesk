@@ -10,7 +10,7 @@ from PyQt6.QtWidgets import QAbstractItemView
 
 from ..file_browser_selection import pending_selection_action
 from .sort_model import SortedFileSystemModel
-from .views import _FileTileView
+from .views import _FileTileView, select_only
 
 _ActiveView = Callable[[], QAbstractItemView]
 _PathCheck = Callable[[], bool]
@@ -80,10 +80,7 @@ class SelectionRestoreController:
         # 中央寄せの再試行（defer_settle=False）は位置だけを直す。選び直すと、
         # その項目を含む複数選択が1件に戻ってしまう。
         if selection_model and (defer_settle or selection_model.currentIndex() != index):
-            selection_model.setCurrentIndex(
-                index,
-                QItemSelectionModel.SelectionFlag.ClearAndSelect,
-            )
+            select_only(view, index)
         if scroll_hint == QAbstractItemView.ScrollHint.PositionAtCenter and isinstance(
             view, _FileTileView
         ):

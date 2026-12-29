@@ -38,7 +38,7 @@ from .sort_model import SortedFileSystemModel
 from .sort_refresh_controller import SortRefreshController
 from .tag_panel import TagPanel
 from .view_mode_controller import ViewModeController
-from .views import _FileTileView, _FileTreeView
+from .views import _FileTileView, _FileTreeView, select_only
 
 logger = logging.getLogger(__name__)
 
@@ -573,10 +573,7 @@ class FileBrowserNavigationMixin(_NavigationMixinBase):
         if selection_model:
             first_index = model.index(0, 0, root_index)
             if first_index.isValid():
-                selection_model.setCurrentIndex(
-                    first_index,
-                    QItemSelectionModel.SelectionFlag.ClearAndSelect,
-                )
+                select_only(view, first_index)
 
     def _select_pending_or_first_row(self) -> None:
         self._selection_restore_controller.select_pending_or_first_row()

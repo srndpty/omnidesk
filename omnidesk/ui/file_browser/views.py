@@ -46,6 +46,21 @@ logger = logging.getLogger(__name__)
 _ClipboardVisualMode = Literal["copy", "move"]
 
 
+def select_only(view: QAbstractItemView, index: QModelIndex) -> None:
+    """``index`` の項目だけを選び、現在項目にする。
+
+    リスト表示のクリックは行全体を選ぶ。ここで名前列だけを選ぶと、続けて
+    Ctrl+クリックしたときに ``selectedRows()`` から漏れ、操作の対象から外れる。
+    """
+    selection_model = view.selectionModel()
+    if selection_model is None:
+        return
+    flags = QItemSelectionModel.SelectionFlag.ClearAndSelect
+    if view.selectionBehavior() == QAbstractItemView.SelectionBehavior.SelectRows:
+        flags |= QItemSelectionModel.SelectionFlag.Rows
+    selection_model.setCurrentIndex(index, flags)
+
+
 class _FileBrowserViewHost(Protocol):
     """ビューがFileBrowserTabへ要求する最小インターフェース。"""
 
@@ -435,7 +450,7 @@ class _BaseFileViewMixin:
         target = model.index(row, 0, root)
         if not target.isValid():
             return False
-        selection_model.setCurrentIndex(target, QItemSelectionModel.SelectionFlag.ClearAndSelect)
+        select_only(view, target)
         view.scrollTo(target)
         return True
 
@@ -452,7 +467,7 @@ class _BaseFileViewMixin:
         target = view.moveCursor(action, Qt.KeyboardModifier.NoModifier)
         if not target.isValid():
             return False
-        selection_model.setCurrentIndex(target, QItemSelectionModel.SelectionFlag.ClearAndSelect)
+        select_only(view, target)
         view.scrollTo(target)
         return True
 
