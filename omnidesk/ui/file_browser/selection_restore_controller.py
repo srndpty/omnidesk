@@ -10,6 +10,7 @@ from PyQt6.QtWidgets import QAbstractItemView
 
 from ..file_browser_selection import pending_selection_action
 from .sort_model import SortedFileSystemModel
+from .views import _FileTileView
 
 _ActiveView = Callable[[], QAbstractItemView]
 _PathCheck = Callable[[], bool]
@@ -81,6 +82,11 @@ class SelectionRestoreController:
                 index,
                 QItemSelectionModel.SelectionFlag.ClearAndSelect,
             )
+        if scroll_hint == QAbstractItemView.ScrollHint.PositionAtCenter and isinstance(
+            view, _FileTileView
+        ):
+            # 配置が途中だとスクロール範囲が足りず、手前の位置で止まってしまう。
+            view.ensure_laid_out()
         view.scrollTo(index, scroll_hint)
         if defer_settle and scroll_hint == QAbstractItemView.ScrollHint.PositionAtCenter:
             self._defer_scroll(path, scroll_hint)

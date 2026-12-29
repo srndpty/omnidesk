@@ -134,6 +134,18 @@ def details(db: sqlite3.Connection, folder: Path) -> str:
     return "旧結果（現在の表紙を未確認・検索対象外）\n" + text if stale else text
 
 
+def stamp(path: Path) -> tuple[tuple[int, int], ...]:
+    """DBが書き換えられたかを、開かずに見分けるための印を返す。"""
+    result = []
+    for file in (path, path.with_name(path.name + "-wal")):
+        try:
+            info = file.stat()
+            result.append((info.st_mtime_ns, info.st_size) if info.st_size else (0, 0))
+        except OSError:
+            result.append((0, 0))
+    return tuple(result)
+
+
 @dataclass
 class Index:
     folders: set[str] = field(default_factory=set)

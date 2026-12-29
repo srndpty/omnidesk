@@ -25,7 +25,8 @@ from __future__ import annotations
 import logging
 import os
 import stat as stat_module
-from collections.abc import Iterable
+from collections import OrderedDict
+from collections.abc import Collection, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from threading import Lock
@@ -61,6 +62,9 @@ WATCH_DEBOUNCE_MS = 200
 
 # これを超える走査時間は体感に出る。再発時に原因を追えるよう記録する。
 SLOW_SCAN_WARNING_MS = 400
+
+# 戻ったときに走査を待たず表示できるよう、直前の一覧を覚えておくディレクトリ数。
+SNAPSHOT_LIMIT = 8
 
 
 def is_hidden_entry(name: str, stat_result: os.stat_result) -> bool:
@@ -309,6 +313,8 @@ class DirectoryModel(QAbstractTableModel):
         # 空文字は「まだどこも開いていない」を表す。normalise_entry_key("") は
         # カレントディレクトリになってしまうので、番兵として別扱いにする。
         self._root_key = ""
+        # 離れたディレクトリの一覧。値は (隠し項目を含むか, エントリ一覧)。
+        self._snapshots: OrderedDict[str, tuple[bool, list[DirectoryEntry]]] = OrderedDict()
         self._generation = 0
         self._last_completed_generation = 0
         # 監視を張るまでの取りこぼしを拾うため、ディレクトリを開いた直後だけ
@@ -498,27 +504,64 @@ class DirectoryModel(QAbstractTableModel):
 
         同じディレクトリの読み直し（``refresh``）では行を保持し、差分だけを
         反映する。選択もスクロール位置も保たれる。
+
+        以前に開いたディレクトリへ戻るときは、離れた時点の一覧をすぐに出し、
+        走査結果との差分を後から反映する。並ぶのは常に移動先自身の行なので、
+        上の「別ディレクトリの行を操作する」問題は起きない。
         """
         new_root = str(path)
         root_changed = normalise_entry_key(new_root) != self._root_key
+        if root_changed:
+            self._store_snapshot()
         self._root_path = new_root
         self._root_key = normalise_entry_key(new_root)
         self._watch_timer.stop()
         self._unwatch_all()
         if root_changed:
-            self._clear_entries()
+            self._replace_entries(self._take_snapshot())
         self._needs_catch_up_scan = True
         self._start_scan()
         return QModelIndex()
 
-    def _clear_entries(self) -> None:
-        """表示中の行を即座に空にする。"""
-        if not self._entries:
+    def _replace_entries(self, entries: list[DirectoryEntry]) -> None:
+        """表示中の行を即座に入れ替える。"""
+        if not self._entries and not entries:
             return
         self.beginResetModel()
-        self._entries = []
-        self._row_by_key = {}
+        self._entries = entries
+        self._rebuild_row_index()
         self.endResetModel()
+
+    def reset_rows(self) -> None:
+        """行の中身を変えずに、上に乗るプロキシへ全行の作り直しを促す。
+
+        絞り込みの変更で数千行が飛び飛びに増減すると、行ごとの通知だけで
+        GUIスレッドが1秒以上止まる。1回のリセットなら並べ替え1回で済む。
+        """
+        self.beginResetModel()
+        self.endResetModel()
+
+    def _store_snapshot(self) -> None:
+        """離れるディレクトリの一覧を、戻ったとき用に覚える。"""
+        if not self._entries:
+            return
+        self._snapshots[self._root_key] = (self._show_hidden, self._entries)
+        self._snapshots.move_to_end(self._root_key)
+        while len(self._snapshots) > SNAPSHOT_LIMIT:
+            self._snapshots.popitem(last=False)
+
+    def _take_snapshot(self) -> list[DirectoryEntry]:
+        """移動先の一覧を取り出す。隠し項目の設定が変わっていれば使わない。"""
+        show_hidden, entries = self._snapshots.pop(self._root_key, (self._show_hidden, []))
+        return entries if show_hidden == self._show_hidden else []
+
+    def discard_snapshot_entries(self, keys: Collection[str]) -> None:
+        """削除済みと分かっているエントリを、覚えた一覧から落とす。"""
+        if not keys:
+            return
+        for root, (show_hidden, entries) in self._snapshots.items():
+            kept = [entry for entry in entries if entry.key not in keys]
+            self._snapshots[root] = (show_hidden, kept)
 
     def refresh(self) -> None:
         """現在のディレクトリを読み直す。"""

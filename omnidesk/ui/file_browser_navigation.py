@@ -22,6 +22,16 @@ class NavigationHistoryStep:
     forward_history: list[Path]
 
 
+@dataclass(frozen=True)
+class ViewPosition:
+    """フォルダを離れたときの表示位置。``scroll`` は幅と表示形式が同じ間だけ有効。"""
+
+    scroll: int
+    width: int
+    tile: bool
+    selected: Path | None
+
+
 def navigation_target(path: Path) -> Path:
     """Return the directory that should become the current browser root."""
     return path if path.is_dir() else path.parent
